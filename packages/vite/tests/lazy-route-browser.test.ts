@@ -1,0 +1,98 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import puppeteer, { type Browser } from 'puppeteer-core';
+import { afterEach, describe, expect, it } from 'bun:test';
+import { createDevServer, type NativeDevServer } from '../src/dev';
+import auwla from '../src';
+import { routedApp, routedDetail, routedOpaque, initializeRoutedLifecycles, checkRoutedLifecycles } from './fixtures/routed-lifecycles';
+
+const repository = resolve(import.meta.dirname, '../../..');
+
+function chromeExecutable(): string | null {
+  return [
+    process.env.AUWLA_CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+  ].find((candidate): candidate is string =>
+    candidate !== undefined && existsSync(candidate)) ?? null;
+}
+
+let vite: NativeDevServer | undefined;
+let browser: Browser | undefined;
+let fixture: string | undefined;
+
+afterEach(async () => {
+  await browser?.close();
+  browser = undefined;
+  await vite?.close();
+  vite = undefined;
+  if (fixture) await rm(fixture, { recursive: true, force: true });
+  fixture = undefined;
+}, 30_000);
+
+describe('route-only component chunks', () => {
+  it.skipIf(!chromeExecutable())('preserves Group, refs, effects and opaque reads through lazy navigation and direct hydration', async () => {
+    const executablePath = chromeExecutable();
+    if (executablePath === null) {
+
+      return;
+    }
+    fixture = await mkdtemp(join(tmpdir(), 'auwla-lazy-lifecycles-'));
+    await mkdir(join(fixture, 'src'));
+    await mkdir(join(fixture, 'server'));
+    await writeFile(join(fixture, 'index.html'), '<!doctype html><html><body><div id="root"><!--ssr-outlet--></div><script type="module" src="/src/main.ts"></script></body></html>');
+    await writeFile(join(fixture, 'src/main.ts'), "import {mount} from '@auwla/runtime';import {App} from './App';mount('root',App);");
+    await writeFile(join(fixture, 'src/App.tsx'), routedApp);
+    await writeFile(join(fixture, 'src/Detail.tsx'), routedDetail);
+    await writeFile(join(fixture, 'src/opaque.mjs'), routedOpaque);
+    await writeFile(join(fixture, 'server/define.ts'), "import {createDefine} from '@auwla/server';export const define=createDefine();");
+    await writeFile(join(fixture, 'server.ts'), "import {serve} from '@auwla/server';import {define} from './server/define';import {App} from './src/App';const app=serve({define});app.get('/api/user',()=>({name:'Ada'}));app.ssr(App);export default app;");
+    const entries = {
+      '@auwla/runtime/server': 'runtime/src/server.ts',
+      '@auwla/runtime/hot': 'runtime/src/hot.ts',
+      '@auwla/runtime/hydrate': 'runtime/src/hydrate.ts',
+      '@auwla/runtime': 'runtime/src/index.ts',
+      '@auwla/data/internal': 'data/src/internal.ts',
+      '@auwla/data/json-loss': 'data/src/json-loss.ts',
+      '@auwla/data': 'data/src/index.ts',
+      '@auwla/router/internal': 'router/src/internal.ts',
+      '@auwla/router': 'router/src/index.ts',
+      '@auwla/server/router': 'server/src/http-router.ts',
+      '@auwla/server': 'server/src/index.ts',
+    };
+    vite = await createDevServer({
+      root: fixture, configFile: false, appType: 'custom', logLevel: 'silent',
+      resolve: { alias: Object.entries(entries).map(([name, path]) => ({
+        find: new RegExp(`^${name}$`), replacement: resolve(repository, 'packages', path),
+      })) },
+      plugins: [auwla({ clientEntry: 'src/main.ts', serverEntry: 'server.ts', server: 'server' })],
+      server: { host: '127.0.0.1', port: 0 },
+    });
+    const origin = vite.origin;
+    browser = await puppeteer.launch({ headless: true, executablePath });
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    const modules: string[] = [];
+    await initializeRoutedLifecycles(page);
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => {
+      if (request.url().includes('/src/Detail.tsx')) modules.push(request.url());
+    });
+
+    await page.goto(`${origin}/demo/`, { waitUntil: 'networkidle0' });
+    expect(await page.$eval('h1', node => node.textContent)).toBe('Ada');
+    expect(modules).toHaveLength(0);
+    await page.click('.detail');
+    await checkRoutedLifecycles(page);
+    expect(modules.length).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+
+    await page.goto(`${origin}/demo/detail`, { waitUntil: 'networkidle0' });
+    await checkRoutedLifecycles(page);
+    expect(errors).toEqual([]);
+  }, 60_000);
+});

@@ -1,0 +1,54 @@
+{
+  "name": "@auwla/vite",
+  "version": "0.0.9",
+  "description": "Vite 8 adapter for connected auwla module graphs",
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "sideEffects": false,
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "exports": {
+    "./cloudflare": {
+      "types": "./dist/cloudflare.d.ts",
+      "import": "./dist/cloudflare.js"
+    },
+    "./dev": {
+      "types": "./dist/dev.d.ts",
+      "import": "./dist/dev.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "auwla": "./bin/auwla.js"
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts && tsc -p tsconfig.build.json",
+    "test": "bun test --isolate ./tests",
+    "bench": "bun run ./bench/run.ts"
+  },
+  "dependencies": {
+    "@auwla/adapters": "workspace:*",
+    "@auwla/compiler": "workspace:*",
+    "@auwla/server": "workspace:*",
+    "magic-string": "0.30.21"
+  },
+  "peerDependencies": {
+    "@cloudflare/vite-plugin": "^1.63.1",
+    "@auwla/runtime": "workspace:*",
+    "vite": "^8.3.8"
+  },
+  "peerDependenciesMeta": {
+    "@cloudflare/vite-plugin": { "optional": true }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

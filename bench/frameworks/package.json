@@ -1,0 +1,33 @@
+{
+  "name": "auwla-framework-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test --isolate ./application/ui",
+    "build": "bun run build.ts",
+    "run": "bun run build.ts && bun run run.ts",
+    "build:application": "bun run application/build.ts",
+    "run:application": "bun run application/build.ts && bun run application/run.ts",
+    "run:smoothness": "bun run application/build.ts && bun run application/smoothness-run.ts",
+    "ui:application": "bun run application/build.ts && vite application/dist --host 127.0.0.1 --open"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.7",
+    "@angular/common": "22.0.8",
+    "@angular/compiler": "22.0.8",
+    "@angular/compiler-cli": "22.0.8",
+    "@angular/core": "22.0.8",
+    "@angular/platform-browser": "22.0.8",
+    "@vue/compiler-sfc": "3.5.40",
+    "babel-preset-solid": "1.9.12",
+    "preact": "10.29.7",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "rxjs": "7.8.2",
+    "solid-js": "1.9.14",
+    "svelte": "5.56.8",
+    "tslib": "2.8.1",
+    "typescript": "6.0.3",
+    "vue": "3.5.40"
+  }
+}

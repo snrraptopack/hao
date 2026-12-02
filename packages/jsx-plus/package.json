@@ -1,0 +1,65 @@
+{
+  "name": "@auwla/jsx-plus",
+  "version": "0.0.0",
+  "description": "The .auwla language for auwla: markup with components, read by the compiler and the editor",
+  "type": "module",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./language": {
+      "bun": "./src/language.ts",
+      "types": "./src/language.ts",
+      "import": "./dist/language.js",
+      "default": "./dist/language.js"
+    },
+    "./checking": "./src/checking/project.ts",
+    "./checking/facts": "./src/checking/facts.ts",
+    "./editor": "./src/editor/registration.ts",
+    "./editor/grammar": "./src/editor/grammar.ts",
+    "./editor/hints": "./src/editor/hints.ts",
+    "./editor/tags": "./src/editor/tags.ts",
+    "./styles": "./src/styles/tooling.ts",
+    "./styles/sources": "./src/styles/sources/workspace.ts",
+    "./types": "./src/editor/types.d.ts",
+    "./package.json": "./package.json"
+  },
+  "typescript": {
+    "contentMapper": {
+      "exec": ["node", "dist/mapper.js"],
+      "compilerOptions": []
+    }
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts",
+    "test": "bun test",
+    "check": "bun check"
+  },
+  "dependencies": {
+    "@auwla/compiler": "workspace:*",
+    "css-tree": "3.2.1",
+    "vscode-jsonrpc": "9.0.2",
+    "vscode-css-languageservice": "6.3.10",
+    "vscode-languageserver-textdocument": "1.0.16",
+    "yuku": "0.28.1"
+  },
+  "devDependencies": {
+    "@types/css-tree": "3.2.0",
+    "@auwla/runtime": "workspace:*",
+    "typescript": "7.1.0-beta",
+    "vscode-textmate": "9.3.2",
+    "vscode-oniguruma": "2.0.1"
+  }
+}

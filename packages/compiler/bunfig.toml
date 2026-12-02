@@ -1,0 +1,5 @@
+[test]
+# Unit tests live next to the code in `src/`; behaviour cases in `tests/`.
+root = "."
+preload = ["../../test-support/dom.ts"]
+pathIgnorePatterns = ["**/out/**"]

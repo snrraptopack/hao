@@ -1,0 +1,33 @@
+{
+  "name": "@auwla/router",
+  "version": "0.0.4",
+  "description": "Compiler-ready URL state, matching, and navigation for auwla",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js",
+      "default": "./dist/internal.js"
+    }
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts && tsc -p tsconfig.build.json",
+    "test": "bun test --isolate ./tests && bun check -p tsconfig.test.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@auwla/runtime": "workspace:*"
+  }
+}

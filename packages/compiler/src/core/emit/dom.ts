@@ -1,0 +1,546 @@
+/** DOM emission from the render plan, with feature-owned state and write emission. */
+import { b, type Expression, type Node, type Statement, type Binding } from 'yuku';
+import { is } from 'yuku/utils';
+import { findAll } from '../syntax';
+import type { CompileModulesOptions } from '../../options';
+import { DEFAULT_RUNTIME_PATH } from '../../options';
+import type { ComponentPlan, ModulePlan, Site } from '../plan';
+import { copy, finishCopy } from './copy';
+import { withoutUnusedLocals } from './locals';
+import { Names } from './names';
+import { expression, statement, stringLiteral } from './quote';
+import { emitNodes } from './template';
+import { emitLocalState } from '../../features/state/dom';
+import { emitConstWrites, emitWrites } from '../../features/handlers/dom';
+import { emitCallbackBoundaries, planCallbackBoundaries } from '../../features/handlers/callbacks';
+import { emitSites } from './sites';
+import { emitMemos } from '../../features/derived/dom';
+import { emitStaleChecks } from '../../features/stale';
+import { emitTakeovers } from '../../features/derived/takeover';
+import { emitRecovery } from './recovery';
+import { emitMutations } from '../../features/handlers/mutations';
+import { emitShared } from './shared';
+import { emitAwaitBoundaries, plainCopy } from './await';
+import { emitRenderValue } from './render-value';
+import { RowComponents } from './row-list';
+import { emitComponentCall } from '../../features/components/dom';
+import { componentKey } from './component-key';
+import { emitProps } from '../../features/props/dom';
+import { declaredWithFunction, functionValue } from '../resolve/functions';
+import { importedDefinition, namespaceModule } from '../resolve';
+import { isFrameworkMount } from '../resolve/exports';
+import { topLevelMounts } from '../resolve/mounts';
+import { emitRefs } from '../../features/refs/dom';
+import { emitEffectGroups, emitLifecycleCalls } from '../../features/effects/dom';
+import { emitSources } from '../../features/sources/dom';
+import { emitSourceFlow, sourceReadinessStorage } from '../../features/sources/flow-dom';
+import { markProcessWide } from '../../features/state/request-dom';
+import { emitSnapshots } from '../../features/state/snapshot';
+import { emitInstanceIds } from '../../features/ids/instance-id';
+import { snapshotCalls } from '../resolve/ambient';
+
+/**
+ * Whether code here reads state another module owns. A file of plain helpers can have
+ * nothing else to emit, and its reads must still reach the page. Only forwarding an
+ * import with `export { x }` reads nothing.
+ */
+function readsImportedState(plan: ModulePlan): boolean {
+  const module = plan.module.module;
+  const shared = new Set([...plan.sharedReads.values()].map((read) => read.binding.binding));
+
+  return module.bindings.some((binding) => {
+    const definition = importedDefinition(binding);
+
+    if (definition === null || !shared.has(definition)) {
+      return false;
+    }
+
+    return binding.references.some((reference) => {
+      return !reference.isWrite && !reference.inTypePosition && !is.ExportSpecifier(module.parentOf(reference.node));
+    });
+  });
+}
+
+/** Every operation of the module that changes state: a write, an edit or a global's store. */
+function writeOperations(plan: ModulePlan): Node[] {
+  const owners = [...plan.components.values(), ...plan.sharedOwners];
+  return [
+    ...owners.flatMap((owner) => [...owner.writes, ...owner.replayWrites].map((write) => write.operation)),
+    ...[...owners.flatMap((owner) => [...owner.mutations, ...owner.replayMutations]), ...plan.importedMutations ?? []]
+      // A call known to edit nothing it was given (`items.map`) is not a write.
+      .filter((mutation) => mutation.method?.kind !== 'read')
+      .map((mutation) => mutation.operation),
+    ...plan.globals.accesses.filter((access) => access.write).map((access) => access.node),
+  ];
+}
+
+/** Preserve module syntax and exports, replacing planned functions on a fresh tree. */
+export function emitDom(plan: ModulePlan, options: CompileModulesOptions): Node {
+  const module = plan.module.module;
+  const hasRenderWork = plan.components.size > 0 || plan.sharedOwners.length > 0
+    || plan.values.length > 0 || plan.calls.length > 0 || plan.componentReferences.size > 0 || plan.effects.calls.length > 0
+    || plan.sourceFlow !== undefined || (plan.capturedImports?.size ?? 0) > 0
+    || (plan.importedMutations?.length ?? 0) > 0
+    || module.bindings.some((binding) => namespaceModule(binding) !== null);
+  // A `try` restores a build and an `await` flushes writes (`recovery.ts`, `await.ts`); server-only
+  // code that renders nothing has neither a build nor writes to keep.
+  const guardsWrites = !(plan.serverOnly === true && !hasRenderWork)
+    && findAll(module.program, ['TryStatement', 'AwaitExpression']).length > 0;
+  // A server build gives each render its own copy of state a render writes (`request-dom.ts`).
+  const serverState = options.routedEnvironment === 'server' ? plan.requestOwned : undefined;
+  // A value taken once reads through the runtime, untracked (`features/state/snapshot.ts`).
+  const snapshots = snapshotCalls(module).length > 0;
+  const usesRuntime = hasRenderWork || guardsWrites || snapshots || plan.globals.accesses.length > 0 || plan.globals.codeFromText;
+  if (!usesRuntime && !readsImportedState(plan)) {
+    return copy(module.program);
+  }
+
+  const names = new Names(module);
+  for (const capture of plan.capturedExports ?? []) {
+    names.reserve(capture.reader);
+    names.reserve(capture.observer);
+  }
+  const runtime = names.fresh('_MD');
+  const data = names.fresh('_data');
+  const runtimePath = JSON.stringify(options.runtimePath ?? DEFAULT_RUNTIME_PATH);
+  // A file that only reads imported state needs its readers and nothing of the runtime.
+  const hoisted: Statement[] = usesRuntime ? [statement(`import * as $$runtime from ${runtimePath};`, { runtime })] : [];
+  if (plan.sourceFlow !== undefined) {
+    hoisted.push(statement('import * as $$data from "@auwla/data/internal";', { data }));
+  }
+  const lifecycle = emitLifecycleCalls(plan, names, runtime, data);
+  if (snapshots) emitSnapshots(module, runtime, lifecycle);
+  // An id unique to the component instance (`features/ids/instance-id.ts`).
+  emitInstanceIds(module, runtime, (component) => names.of(component, '_id'), lifecycle);
+  const shared = emitShared(plan, names, runtime, lifecycle, plan.sourceFlow === undefined ? undefined : data, serverState);
+  const sourceFlow = emitSourceFlow(plan, names, runtime, data, shared.replacements);
+  hoisted.push(...sourceFlow.declarations);
+  const replacements = sourceFlow.replacements;
+  // A global the program writes is an input wherever it is read (`runtime/src/globals.ts`).
+  for (const access of plan.globals.accesses) {
+    const name = access.name === null ? b.Literal({ value: null, raw: 'null' }) : stringLiteral(access.name);
+    const template = access.write ? '$$runtime.publishGlobal($$name, $$value)'
+      : access.callee === true ? '($$runtime.trackGlobal($$name, void 0), $$value)'
+        : '$$runtime.trackGlobal($$name, $$value)';
+    replacements.set(access.node, expression(template, { runtime, name, value: access.node }));
+  }
+  if (plan.globals.codeFromText) hoisted.push(statement('$$runtime.noteCodeFromText();', { runtime }));
+  // A function that writes state and is handed to other code commits as it returns. Registered
+  // before any component is composed, so every copy of the function gets it. A component's body,
+  // and the body of a function holding its own state (`emitShared` completes its returns), are
+  // composed by their own emitters.
+  const composed = new Set<Node>([...plan.components.keys(), ...plan.sharedOwners.flatMap((owner) => owner.fn ?? [])]);
+  emitCallbackBoundaries(planCallbackBoundaries(module, writeOperations(plan), composed), names, runtime, replacements);
+  for (const reference of module.references) {
+    if (reference.isWrite || reference.inTypePosition) {
+      continue;
+    }
+    if (!plan.componentReferences.has(reference.node)) {
+      continue;
+    }
+    const parent = module.parentOf(reference.node);
+    if (is.JSXOpeningElement(parent) || is.JSXClosingElement(parent) || is.JSXMemberExpression(parent)
+      || is.ExportSpecifier(parent) || is.ExportDefaultDeclaration(parent)) {
+      continue;
+    }
+    // `mount('root', App)` looks up App's root factory and never calls or exposes
+    // the function, so it needs no callable adapter or the renderer behind one.
+    if (is.CallExpression(parent) && parent.arguments.includes(reference.node as never) && isFrameworkMount(module, parent)) {
+      continue;
+    }
+    const discarded = is.CallExpression(parent) && parent.callee === reference.node
+      && is.ExpressionStatement(module.parentOf(parent));
+    replacements.set(reference.node, expression(discarded
+      ? '$$runtime.componentSetup($$component)'
+      : '$$runtime.componentValue($$component)', {
+      runtime, component: reference.node,
+    }));
+  }
+  // A top-level `mount(...)` is the module's entry (`core/resolve/mounts.ts`): a server never
+  // mounts, and under hot replacement evaluating the module again must not mount a second app.
+  topLevelMounts(module).forEach((call, index) => {
+    if (options.routedEnvironment === 'server') {
+      replacements.set(call, expression('void 0', {}));
+    } else if (options.hot === true) {
+      const key = stringLiteral(`${plan.module.path}#mount${index}`);
+      replacements.set(call, expression('$$runtime.mountOnce($$key, () => $$call)', { runtime, key, call }));
+    }
+  });
+  for (const call of plan.calls) {
+    if (plan.sourceFlow?.groups.includes(call)) {
+      continue;
+    }
+    // Module-level components and function expressions are registered where
+    // they are defined (below). Only a declaration nested in a function is
+    // registered where its tag is evaluated, which is hoisted in its scope.
+    const tag = call.openingElement.name;
+    const fn = plan.componentReferences.has(tag) ? functionValue(module, tag) : null;
+    const nested = fn !== null && is.FunctionDeclaration(fn) && [...module.ancestors(fn)].some((ancestor) => {
+      return ancestor !== fn && is.Function(ancestor);
+    });
+    const value = emitComponentCall(call, runtime, nested,
+      plan.sourceFlow === undefined ? undefined : sourceFlow.policyOf(call),
+      plan.sourceFlow === undefined ? undefined : data,
+      fn !== null && declaredWithFunction(module, tag));
+
+    replacements.set(call, sourceFlow.suspendValue(call, sourceFlow.elementValue(call, value)));
+  }
+  hoisted.push(...shared.imports);
+  for (const value of plan.values) {
+    const emitted = emitRenderValue(value, names, runtime, plan.sourceFlow !== undefined);
+    hoisted.push(emitted.declaration);
+    replacements.set(value.node, emitted.replacement);
+  }
+
+  const rowComponents = new RowComponents(plan, names, runtime, replacements);
+  // A parent setup can contain a component declaration. Compose the nested
+  // function first, before finishCopy seals the parent's emitted tree.
+  const components = [...plan.components.values()].sort((left, right) => right.fn.start - left.fn.start);
+  // A server renders once per request: nothing there goes out of date.
+  const staleChecks = (options.staleChecks ?? options.hot === true) && options.routedEnvironment !== 'server';
+  for (const component of components) {
+    // Its rows have their own factory, and nothing else can call it.
+    if (plan.rowOnly?.has(component.fn) === true) {
+      replacements.set(component.fn, b.EmptyStatement({}));
+      continue;
+    }
+
+    let emitted = emitComponent(component, names, runtime, replacements, rowComponents, plan.refs, plan.effects.groups,
+      plan.effects.calls.some((call) => call.owner === component.fn), plan.effects.helperCleanups, data, plan.sourceFlow !== undefined, shared, {
+        storage: sourceReadinessStorage(plan, component.fn, names),
+        blocked: sourceFlow.blockedSteps,
+        taken: sourceFlow.takenBindings,
+        changed: sourceFlow.changedBindings,
+      }, staleChecks ? componentKey(module, plan.module.path, component.fn) : undefined);
+    const enclosingFunction = [...module.ancestors(component.fn)].find((ancestor) => {
+      return ancestor !== component.fn && is.Function(ancestor);
+    });
+    const rootId = componentKey(module, plan.module.path, component.fn);
+    if (!is.FunctionDeclaration(component.fn)) {
+      emitted = enclosingFunction === undefined
+        ? expression('$$runtime.defineComponent($$component, $$root)', {
+          runtime, component: emitted, root: stringLiteral(rootId),
+        })
+        : expression('$$runtime.defineComponent($$component)', { runtime, component: emitted });
+    } else if (enclosingFunction === undefined && component.fn.id !== null) {
+      hoisted.push(statement('$$runtime.defineComponent($$component, $$root);', {
+        runtime, component: component.fn.id.name, root: stringLiteral(rootId),
+      }));
+    }
+    const insideComponent = [...module.ancestors(component.fn)].some((ancestor) => {
+      return ancestor !== component.fn && plan.components.has(ancestor);
+    });
+    // Nested components still need their enclosing instance's lexical read
+    // and write rewrites. Seal only after that enclosing composition is done.
+    replacements.set(component.fn, insideComponent ? emitted : finishCopy(emitted));
+  }
+
+  hoisted.push(...rowComponents.declarations, ...names.hoisted);
+  const output = copy(module.program, replacements);
+  const sharedBody = shared.moduleBody();
+  if (sharedBody !== null) {
+    const composed = copy(sharedBody, replacements);
+    const directives = composed.filter((node) => is.ExpressionStatement(node) && typeof node.directive === 'string');
+    output.body = [...directives, ...composed.filter((node) => !directives.includes(node))] as typeof output.body;
+  }
+  // A module's directive prologue must remain before generated declarations.
+  let insertion = 0;
+  for (const entry of output.body) {
+    if (!is.ExpressionStatement(entry) || typeof entry.directive !== 'string') {
+      break;
+    }
+    insertion++;
+  }
+  output.body.splice(insertion, 0, ...hoisted);
+  // The `try` and `await` boundaries call the runtime, so they follow `guardsWrites` exactly as
+  // the import does. Server-only code that renders nothing gets neither, even when it reads
+  // shared state, which still brings it here for its readers with no runtime import at all.
+  // Running the passes regardless left `_MD.` calls and no `_MD` (Triaxis, 2026-11-19).
+  let emitted: Extract<Node, { type: 'Program' }>;
+  if (guardsWrites) {
+    emitted = emitAwaitBoundaries(emitRecovery(output, names, runtime), runtime) as Extract<Node, { type: 'Program' }>;
+  } else {
+    emitted = plainCopy(output);
+  }
+  // Imports, templates, registrations and module source descriptions belong to the process,
+  // never to one render's state. Marked on the final tree: `await.ts` clones it whole, which
+  // keeps no origins, but both passes keep its top-level statements in place.
+  if (serverState !== undefined) {
+    markProcessWide(emitted.body.slice(insertion, insertion + hoisted.length) as Statement[]);
+  }
+  return emitted;
+}
+
+function emitComponent(
+  plan: ComponentPlan,
+  names: Names,
+  runtime: string,
+  external: ReadonlyMap<Node, Node>,
+  rowComponents: RowComponents,
+  refs: ModulePlan['refs'],
+  effectGroups: ModulePlan['effects']['groups'],
+  ownsLifecycle: boolean,
+  helperCleanups: boolean,
+  data: string,
+  sourceFlow: boolean,
+  shared: {
+    readonly importedValues: ReadonlyMap<Binding, readonly Expression[]>;
+    readonly moduleNotifiers: ReadonlyMap<import('../graph').BindingNode, string>;
+  },
+  readiness: {
+    readonly storage: readonly Statement[];
+    readonly blocked: ReadonlyMap<Node, Expression>;
+    readonly taken: ReadonlyMap<import('../graph').BindingNode, Expression>;
+    readonly changed: ReadonlyMap<Node, ReadonlyMap<import('../graph').BindingNode, Expression>>;
+  },
+  /** With stale checks on, where the component is defined (`features/stale`). */
+  staleKey?: string,
+): Node {
+  const document = names.fresh('_document');
+  const id = names.of(plan.fn, '_id');
+  const parent = names.fresh('_parent');
+  const state = emitLocalState(plan.state, names);
+  // Value slots and optimized text guards can need disposal even without
+  // local state. Keep their batch/entity ownership until that cleanup runs.
+  const ownsRegions = plan.sites.some((site) => {
+    return site.kind === 'conditional'
+      || (site.kind === 'text' && (!site.primitive || site.guardDisposal === true));
+  });
+  const ownsRefs = (sites: readonly Site[]): boolean => sites.some((site) => {
+    return site.kind === 'ref' || (site.kind === 'conditional' && site.branches.some((branch) => ownsRefs(branch.sites)));
+  });
+  const groups = effectGroups.filter((group) => group.owner === plan.fn);
+  const needsBatch = plan.state.length > 0
+    || plan.dynamicSites.size > 0
+    || ownsRegions
+    || groups.length > 0
+    || ownsLifecycle
+    || ownsRefs(plan.sites)
+    || plan.sources !== undefined;
+  const batch = needsBatch || sourceFlow ? names.fresh('_writes') : null;
+  const update = names.fresh('_update');
+  const entity = names.fresh('_entity');
+  const scope = names.fresh('_scope');
+  const setupFrame = names.fresh('_setupFrame');
+  const updateFrame = names.fresh('_updateFrame');
+  const namespace = names.fresh('_namespace');
+  const setupOnly = names.fresh('_setupOnly');
+  const props = emitProps(plan, state.versions, names, runtime, batch, external);
+  const before = names.fresh('_previousSource');
+  const next = names.fresh('_nextSource');
+  const beforeAssignment = sourceFlow ? expression('($$before, $$next) => $$data.noteSourceReplacement($$before, $$next, $$id)', {
+    before,
+    next,
+    data,
+    id,
+  }) : undefined;
+  const takeovers = emitTakeovers(plan.takeovers, state.versions, names, runtime, scope, batch!, new Map(), readiness.taken, beforeAssignment);
+  const trackKeys = new Map<import('../graph').BindingNode, string>();
+  const readonly = new Map([
+    ...external,
+    ...props.replacements,
+    ...takeovers.replacements,
+    ...emitConstWrites(plan.readonlyBindings, names, runtime),
+  ]);
+  for (const read of plan.trackedReads) {
+    const key = trackKeys.get(read.binding) ?? names.fresh('_readKey');
+    trackKeys.set(read.binding, key);
+    readonly.set(read.node, expression('$$runtime.trackRead(() => $$version, $$binding, $$key)', {
+      runtime,
+      version: state.versions.get(read.binding)!,
+      binding: copy(read.node, readonly),
+      key,
+    }));
+  }
+  // `x === e` with a tracked `x`: the reader depends only on the comparison.
+  // `x` is read first, then `e`, as written (`optimize/keyed-comparisons.ts`).
+  for (const [node, binding] of plan.keyedComparisons ?? []) {
+    if (!is.BinaryExpression(node)) continue;
+    const equals = expression('$$runtime.trackEquals($$binding, $$other, () => $$binding, () => $$version, $$key)', {
+      runtime, binding: binding.binding.name, other: node.right, version: state.versions.get(binding)!,
+      key: trackKeys.get(binding)!,
+    });
+    readonly.set(node, node.operator === '!==' ? expression('!$$equals', { equals }) : equals);
+  }
+  const handled = new Set(plan.takeovers);
+  const sources = { ...emitSources(plan.sources, data), importedValues: shared.importedValues, moduleNotifiers: shared.moduleNotifiers };
+  const mutations = emitMutations(plan.mutations, state.versions, names, runtime, batch, readonly, sources);
+  const writes = batch === null
+    ? { replacements: mutations.replacements, declarations: [] }
+    : emitWrites(plan.writes, state.versions, names, runtime, batch, mutations.replacements, handled);
+  // Only writes executed by replay itself are silent. A function created by a
+  // replayed initializer may run later and must keep its ordinary write commits.
+  const refReplacements = emitRefs(refs.filter((ref) => plan.state.includes(ref.binding)), runtime, writes.replacements);
+  const effects = emitEffectGroups(groups, scope, id, names, runtime, refReplacements, plan.deferred, plan.setup);
+  const replayBase = new Map(effects.replacements);
+  const restoreReplayInput = (node: Node): void => {
+    const source = readonly.get(node);
+
+    if (source === undefined) {
+      replayBase.delete(node);
+    } else {
+      replayBase.set(node, source);
+    }
+  };
+
+  for (const write of plan.replayWrites) restoreReplayInput(write.operation);
+  for (const write of plan.replayMutations) {
+    restoreReplayInput(write.operation);
+    for (const target of write.targets) restoreReplayInput(target.member);
+  }
+  const replayMutations = emitMutations(plan.replayMutations, state.versions, names, runtime, null, replayBase, sources);
+  const replay = emitWrites(plan.replayWrites, state.versions, names, runtime, null, replayMutations.replacements, handled);
+  // One flag per setup segment after a return: whether control reached it.
+  const reached = [...new Set(plan.deferred.values())].map(() => names.fresh('_reached'));
+  const memos = emitMemos(plan, state.versions, names, effects.replacements, replay.replacements, takeovers, runtime, trackKeys,
+    batch === null ? undefined : { batch, entity }, { statements: plan.deferred, flags: reached }, sources.values,
+    readiness.blocked, readiness.changed);
+  const once = (statements: readonly Statement[]): Statement[] => {
+    const flag = reached[plan.deferred.get(statements[0]!)!]!;
+    return [...effects.reach(statements), b.IfStatement({
+      test: expression('!$$flag', { flag }),
+      consequent: b.BlockStatement({
+        body: [statement('$$flag = true;', { flag }), ...statements.flatMap((entry) => memos.deferred.get(entry) ?? [])],
+      }),
+      alternate: null,
+    })];
+  };
+  const body: Statement[] = [
+    ...reached.map((flag) => statement('let $$flag = false;', { flag })),
+    ...state.declarations,
+    ...[...trackKeys.values()].map((key) => statement('const $$key = {};', { key })),
+    ...takeovers.declarations,
+    ...readiness.storage,
+    ...mutations.declarations,
+    ...replayMutations.declarations,
+    ...writes.declarations,
+    ...replay.declarations,
+  ];
+  if (batch !== null) {
+    body.push(statement('const $$entity = { id: $$id, parent: $$parent, render: $$update };', { entity, id, parent, update }));
+    body.push(statement('const $$batch = $$runtime.createWriteBatch($$entity);', { batch, runtime, entity }));
+    // Setup already owns collectors and can mount children. Register its
+    // inactive entity first so a failed mount can dispose that entire subtree.
+    // The batch becomes active only after every render site is initialized.
+    body.push(statement('$$runtime.registerEntity($$entity);', { runtime, entity }));
+  }
+  body.push(
+    statement('const $$scope = $$runtime.createBuildScope();', { scope, runtime }),
+    ...(helperCleanups ? [statement('$$runtime.ownCleanups($$scope, $$id);', { runtime, scope, id })] : []),
+    ...effects.declarations,
+    statement(batch === null
+      ? 'const $$setupFrame = $$scope.enter();'
+      : `const $$setupFrame = $$scope.enter(() => {
+        if ($$runtime.getEntity($$id) === $$entity) {
+          $$runtime.unregisterSubtree($$id);
+        }
+      });`, { setupFrame, scope, runtime, id, entity }),
+    ...(sourceFlow ? [
+      statement('$$data.ownSourceFrame($$frame, $$id);', { data, frame: setupFrame, id }),
+      statement('const $$policy = $$props?.presentation;', {
+        policy: names.of(plan.fn, '_sourcePolicy'),
+        props: props.parameter,
+      }),
+    ] : []),
+    ...props.setup,
+    ...memos.setup,
+    ...memos.snapshots,
+    ...props.receive,
+    b.IfStatement({
+      test: b.Identifier({ name: setupOnly }),
+      consequent: b.BlockStatement({ body: [
+        statement('$$scope.leave($$setupFrame);', { scope, setupFrame }),
+        b.ReturnStatement({ argument: null }),
+      ] }),
+      alternate: null,
+    }),
+    ...(batch === null ? [] : [statement('$$batch.beginMount();', { batch })]),
+    statement('const $$document = $$runtime.getActiveEnvironment().document;', { document, runtime }),
+  );
+  const slots = emitNodes(plan.template, plan.sites, { names, runtime, document, namespace });
+  body.push(...slots.statements);
+
+  const sites = emitSites(plan, {
+    names, runtime, batch, entity, id, document, versions: state.versions, replacements: effects.replacements,
+    ref: slots.ref, once, namespace, rowComponents,
+    select: (site, value) => site.expression === plan.fn.body ? effects.select(value) : value,
+    source: sourceFlow ? { data, policy: expression('$$policy', { policy: names.of(plan.fn, '_sourcePolicy') }) } : undefined,
+  });
+  body.push(...sites.mount);
+  // A callback can read this instance while another component collects its
+  // dependencies. Publish local versions after the owner's update settles so
+  // those consumers receive the same notifications as shared-state readers.
+  const publications = [...trackKeys].map(([binding, key]) => ({
+    key,
+    version: state.versions.get(binding)!,
+    seen: names.fresh('_publishedVersion'),
+  }));
+  for (const { version, seen } of publications) {
+    body.push(statement('let $$seen = $$version;', { seen, version }));
+  }
+  const publish: Statement[] = [];
+  for (const { version, seen, key } of publications) {
+    publish.push(statement(`if ($$seen !== $$version) {
+      $$seen = $$version;
+      $$runtime.publishVersions([$$key]);
+    }`, { seen, version, runtime, key }));
+  }
+  if (sites.dispose.length > 0) {
+    const cleanup = statement('$$runtime.cleanup($$id, () => {});', { runtime, id });
+    if (cleanup.type === 'ExpressionStatement' && cleanup.expression.type === 'CallExpression') {
+      const callback = cleanup.expression.arguments[1]!;
+      if (callback.type === 'ArrowFunctionExpression' && callback.body.type === 'BlockStatement') callback.body.body = [...sites.dispose];
+    }
+    body.push(cleanup);
+  }
+  if (batch !== null) {
+    // `direct`: the notifier this component's edits through the binding call,
+    // so such an edit need not walk the root to find it (`runtime/src/mutation.ts`).
+    const roots = plan.mutationRoots.map((binding) => {
+      const direct = mutations.notifiers.get(binding);
+      return expression(direct === undefined
+        ? '({ read: () => $$binding, notify: () => { $$version++; if (!$$scope.building()) $$batch.mark(); } })'
+        : '({ read: () => $$binding, notify: () => { $$version++; if (!$$scope.building()) $$batch.mark(); }, direct: $$direct })', {
+        binding: sources.values.get(binding) ?? expression('$$binding', { binding: binding.binding.name }),
+        version: state.versions.get(binding)!, batch, scope, ...(direct === undefined ? {} : { direct }),
+      });
+    });
+    if (roots.length > 0) {
+      body.push(statement('$$runtime.watchMutationRoots($$entity, $$roots);', {
+        runtime, entity, roots: b.ArrayExpression({ elements: roots }),
+      }));
+    }
+    const stale = staleKey === undefined ? null : emitStaleChecks(plan, replay.replacements, runtime, entity, staleKey);
+    if (stale !== null) body.push(stale);
+    body.push(b.FunctionDeclaration({
+      id: b.Identifier({ name: update }), params: [],
+      body: b.BlockStatement({ body: [
+        statement('const $$updateFrame = $$scope.enter();', { updateFrame, scope }),
+        ...memos.update, ...sites.update, ...publish,
+        // A root binding reassigned since its last walk marked this component;
+        // re-index it now rather than checking every root on every store.
+        ...(roots.length === 0 ? [] : [statement('$$runtime.checkMutationRoots($$entity);', { runtime, entity })]),
+        statement('$$scope.leave($$updateFrame);', { scope, updateFrame }),
+      ] }), async: false, generator: false, expression: false,
+    }));
+    body.push(statement('$$batch.activate();', { batch }));
+  }
+
+  body.push(statement('$$scope.leave($$setupFrame);', { scope, setupFrame }));
+
+  const roots = plan.template.roots.map(slots.root);
+  if (roots.length === 1) {
+    body.push(b.ReturnStatement({ argument: b.Identifier({ name: roots[0]! }) }));
+  } else {
+    const fragment = names.fresh('_fragment');
+    body.push(statement('const $$fragment = $$document.createDocumentFragment();', { fragment, document }));
+    for (const root of roots) body.push(statement('$$fragment.appendChild($$root);', { fragment, root }));
+    body.push(b.ReturnStatement({ argument: b.Identifier({ name: fragment }) }));
+  }
+
+  const fn = copy(plan.fn);
+  fn.params = [id, parent, props.parameter, namespace, setupOnly].map((name) => b.Identifier({ name }));
+  fn.body = b.BlockStatement({ body: withoutUnusedLocals(body, [document]) });
+  if (fn.type === 'ArrowFunctionExpression') fn.expression = false;
+  return fn;
+}

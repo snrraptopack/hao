@@ -1,0 +1,912 @@
+/** Native member targets and observation for opaque calls. */
+import {
+  getActiveApplicationRuntime,
+  getExtensionStore,
+  onEntityDispose,
+  runInApplicationRuntime,
+  type Entity,
+} from './kernel';
+import { advanceWriteEpoch } from './write-epoch';
+import { recoveryHooks } from './recovery-hooks';
+import { isRefNode } from './refs';
+import { isBuilding, isEffectInvocation } from './build-scope';
+import { tracking, untracked } from './computation';
+
+const arrayIsArray = Array.isArray;
+
+interface Root {
+  readonly read: () => unknown;
+  readonly notify: () => void;
+  /** The notifier compiled edits through this binding call; such an edit has already notified it. */
+  readonly direct?: () => void;
+}
+
+/**
+ * A root's current value, for the index: which root holds an edited object. The index is the
+ * runtime's bookkeeping, not a read by the code that edits, so whatever computation is running
+ * records nothing. Otherwise an effect that pushes to one array came to depend on every root the
+ * walk read, such as a page's loading data source, and ran again when that data arrived.
+ */
+function readRoot(root: Root): unknown {
+  return untracked(root.read);
+}
+const sharedRoots = new Set<WeakRef<object>>();
+const rootsOfShared = new WeakMap<object, readonly Root[]>();
+export function registerSharedMutationRoots(owner: object, bindings: readonly Root[]): void {
+  if (!rootsOfShared.has(owner)) sharedRoots.add(new WeakRef(owner));
+  rootsOfShared.set(owner, bindings);
+}
+/**
+ * A component root, through which the index refers to it. Disposal clears
+ * `root`, so an object that outlives the component does not retain its closure.
+ */
+interface Slot {
+  root: Root | null;
+  readonly store: RootStore;
+  /** Reverse memberships let disposal and reindexing remove old records exactly. */
+  buckets: Set<Slot>[] | null;
+}
+
+/**
+ * Component roots, indexed by the objects they reach, so a store notifies the
+ * roots that hold the edited object without visiting every mounted component.
+ * A component can mount one root per instance (10k rows: 10k roots).
+ *
+ * The index is complete for every root walked since its value last changed.
+ * It may hold extras (objects a root no longer reaches), which the reach check
+ * rejects. A root whose binding was reassigned has already marked its own
+ * component, so it is re-checked when that component updates
+ * (`checkMutationRoots`), not on every store.
+ */
+interface RootStore {
+  readonly entities: Map<string, readonly Slot[]>;
+  readonly holders: WeakMap<object, Set<Slot>>;
+  /** Roots to walk before the next lookup: new, moved, or after an unknown edit. */
+  readonly unwalked: Set<Slot>;
+}
+function roots(): RootStore {
+  return getExtensionStore('aw:mutation-roots', () => ({
+    entities: new Map(), holders: new WeakMap(), unwalked: new Set(),
+  }));
+}
+function release(store: RootStore, id: string): void {
+  for (const slot of store.entities.get(id) ?? []) {
+    if (slot.root !== null) {
+      reaches.delete(slot.root);
+    }
+    slot.root = null;
+    detach(slot);
+    store.unwalked.delete(slot);
+  }
+  store.entities.delete(id);
+}
+onEntityDispose((id) => { release(roots(), id); });
+
+export function watchMutationRoots(entity: Entity, bindings: readonly Root[]): void {
+  const store = roots();
+  release(store, entity.id);
+  const slots = bindings.map((root): Slot => ({ root, store, buckets: null }));
+  store.entities.set(entity.id, slots);
+  for (const slot of slots) store.unwalked.add(slot);
+}
+
+/** Release a completed update's old graph; rebuild lazily before the next lookup. */
+export function checkMutationRoots(entity: Entity): void {
+  const store = roots();
+  for (const slot of store.entities.get(entity.id) ?? []) {
+    if (slot.root === null) {
+      continue;
+    }
+    const root = slot.root;
+    const known = reaches.get(root);
+    if (known === undefined) {
+      // Opaque edits forget the reach before notifying this component.
+      // Its completed update can release the old buckets without rebuilding.
+      if (store.unwalked.has(slot)) {
+        detach(slot);
+      }
+      continue;
+    }
+    const changed = known.stale || !Object.is(known.value, readRoot(root));
+    if (slot.root !== root) {
+      continue;
+    }
+    if (changed) {
+      // Reverse memberships must not retain buckets for historical graphs.
+      // The next lookup already knows how to rebuild an unwalked root.
+      reaches.delete(root);
+      detach(slot);
+      store.unwalked.add(slot);
+    }
+  }
+}
+
+function detach(slot: Slot): void {
+  if (slot.buckets === null) {
+    return;
+  }
+  for (const bucket of slot.buckets) {
+    bucket.delete(slot);
+  }
+  slot.buckets = null;
+}
+
+function hold(slot: Slot, object: object): void {
+  // Reflection can run authored proxy traps that dispose the owner mid-walk.
+  if (slot.root === null) {
+    return;
+  }
+  let held = slot.store.holders.get(object);
+  if (held === undefined) {
+    held = new Set();
+    slot.store.holders.set(object, held);
+  }
+  if (!held.has(slot)) {
+    held.add(slot);
+    (slot.buckets ??= []).push(held);
+  }
+}
+
+/**
+ * Walk identities through data fields, without invoking an unused accessor.
+ *
+ * A proxy's traps can throw, and a revoked proxy always does, on a question only this code is
+ * asking. The authored code never asked it, so it must not fail: such an object shows no data
+ * to watch, here and in `editedBelow` and `snapshot`. It stays a leaf for one object at a time.
+ */
+function reachable(
+  value: unknown,
+  visit: (object: object) => void,
+  seen = new Set<object>(),
+  onUntrackedRead?: () => void,
+): void {
+  try {
+    reachableFrom(value, visit, seen, onUntrackedRead);
+  } catch {
+    // Unreadable for now: a leaf, and `walk` tries again at the next edit.
+    interrupted = true;
+  }
+}
+
+/** A walk met an object it could not read, so what it found may be partial. */
+let interrupted = false;
+
+function reachableFrom(
+  value: unknown,
+  visit: (object: object) => void,
+  seen: Set<object>,
+  onUntrackedRead?: () => void,
+): void {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) return;
+  // DOM work through a mounted ref never changes that ref's binding. Its
+  // implementation fields (including a DOM shim's symbols) are not state.
+  if (isRefNode(value)) return;
+  seen.add(value);
+  visit(value);
+  if (value instanceof Map) Map.prototype.forEach.call(value, (item: unknown, key: unknown) => {
+    reachable(key, visit, seen, onUntrackedRead);
+    reachable(item, visit, seen, onUntrackedRead);
+  });
+  if (value instanceof Set) {
+    Set.prototype.forEach.call(value, (item: unknown) => reachable(item, visit, seen, onUntrackedRead));
+  }
+  const array = onUntrackedRead !== undefined && arrayIsArray(value);
+  let length: unknown;
+  let elements = 0;
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if (array) {
+      if (key === 'length' && 'value' in descriptor) {
+        length = descriptor.value;
+      } else if (arrayIndex(key)) {
+        elements++;
+      }
+    }
+    if ('value' in descriptor) {
+      reachable(descriptor.value, visit, seen, onUntrackedRead);
+    } else {
+      onUntrackedRead?.();
+    }
+  }
+  // A native array method can materialize an inherited value from a hole.
+  // Descriptor traversal deliberately does not read that inherited element.
+  if (array && elements !== length) {
+    onUntrackedRead!();
+  }
+}
+
+function arrayIndex(key: PropertyKey): boolean {
+  if (typeof key !== 'string') {
+    return false;
+  }
+  const index = +key;
+  return index >= 0 && index < 0xffff_ffff && index % 1 === 0 && `${index}` === key;
+}
+
+/**
+ * The objects a root reached when it was last walked. Compiled edits keep the
+ * set up to date: a store adds what it wrote. An edit that may drop an object
+ * marks the set `stale`, since it may now hold extra objects. So a miss is
+ * always exact, and a hit on a stale set is checked by walking again. Walking
+ * every root on every write would cost the size of all mounted data.
+ */
+interface Reach {
+  readonly value: unknown;
+  readonly objects: WeakSet<object>;
+  stale: boolean;
+  /** Accessors and sparse arrays can supply values absent from data descriptors. */
+  untracked: boolean;
+}
+const reaches = new WeakMap<Root, Reach>();
+
+/** Shared readers return native bindings; checking identity does not walk their data. */
+export function checkSharedMutationRoots(bindings: readonly Root[]): void {
+  for (const root of bindings) {
+    const known = reaches.get(root);
+    if (known !== undefined && !Object.is(known.value, readRoot(root))) {
+      // A reassignment can be the final action in a turn, such as clearing a
+      // list. Do not retain its previous graph until some later mutation.
+      reaches.delete(root);
+    }
+  }
+}
+
+function walk(root: Root, slot?: Slot): Reach {
+  if (slot !== undefined) {
+    // Keep an interrupted rebuild pending. Removing old memberships must not
+    // make a later write miss a root whose reflection threw partway through.
+    slot.store.unwalked.add(slot);
+    detach(slot);
+  }
+  reaches.delete(root);
+  const value = readRoot(root);
+  const reach: Reach = { value, objects: new WeakSet(), stale: false, untracked: false };
+  interrupted = false;
+  extendReach(reach, value, slot);
+  reaches.set(root, reach);
+  // Interrupted, it stays pending: a proxy that refused now may answer at the next edit.
+  if (!interrupted) slot?.store.unwalked.delete(slot);
+  return reach;
+}
+
+function extendReach(reach: Reach, value: unknown, slot?: Slot): void {
+  // A stored primitive reaches nothing; most stores write one.
+  if (!isObject(value)) return;
+  reachable(value, (object) => {
+    reach.objects.add(object);
+    if (slot !== undefined) {
+      hold(slot, object);
+    }
+  }, new Set(), () => {
+    reach.untracked = true;
+  });
+}
+
+/** How an edit changed the data below the objects it changed. */
+type Edit =
+  /** A store of `added`; `removed` when the old value may have been an object. */
+  | { readonly kind: 'store'; readonly added: unknown; readonly removed: boolean }
+  /** Only this argument interval is inserted by the proven array intrinsic. */
+  | { readonly kind: 'receiver'; readonly added: readonly unknown[]; readonly from: number; readonly to: number }
+  /** An opaque call or a setter: anything below the changed objects may differ. */
+  | { readonly kind: 'unknown' };
+
+function reachesAny(objects: { has(object: object): boolean }, changed: ReadonlySet<object>): boolean {
+  for (const object of changed) {
+    if (objects.has(object)) return true;
+  }
+  return false;
+}
+
+/**
+ * Every observed edit stamps the object it changed with a new time. A reader
+ * that keeps the time it last looked at a value can then ask whether the value
+ * changed in place since, without being notified of every edit: a component
+ * whose parent passes the same `item` again updates only if `item` was edited.
+ */
+let clock = 0;
+const editedAt = new WeakMap<object, number>();
+
+// Until a reader asks for the time, no reader can compare an edit with one, so
+// edits need no record. Most programs have no such reader: no props, no row cache.
+let timed = false;
+
+function stamp(object: object): void {
+  advanceWriteEpoch();
+  if (timed) editedAt.set(object, ++clock);
+}
+
+export function mutationTime(): number {
+  timed = true;
+  return clock;
+}
+
+/** Whether an observed edit since `time` changed `value` or data reachable from it. */
+export function mutatedSince(value: unknown, time: number): boolean {
+  if (time === clock || !isObject(value)) return false;
+  return editedBelow(value, time, new Set());
+}
+
+function editedBelow(value: object, time: number, seen: Set<object>): boolean {
+  try {
+    return editedWithin(value, time, seen);
+  } catch {
+    return false;
+  }
+}
+
+function editedWithin(value: object, time: number, seen: Set<object>): boolean {
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if ((editedAt.get(value) ?? 0) > time) return true;
+  const below = (item: unknown) => isObject(item) && editedBelow(item, time, seen);
+  if (value instanceof Map) {
+    let found = false;
+    Map.prototype.forEach.call(value, (item: unknown, key: unknown) => {
+      found ||= below(key) || below(item);
+    });
+    if (found) return true;
+  }
+  if (value instanceof Set) {
+    let found = false;
+    Set.prototype.forEach.call(value, (item: unknown) => {
+      found ||= below(item);
+    });
+    if (found) return true;
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if ('value' in descriptor && below(descriptor.value)) return true;
+  }
+  return false;
+}
+
+/**
+ * What an edit changed: `one` object (a store, delete or proven receiver edit),
+ * or the set `many` an observation found changed. Stores run once per written
+ * element, so the single-object form allocates no set.
+ */
+interface Changed {
+  readonly one: object | null;
+  readonly many: ReadonlySet<object> | null;
+}
+
+function reachesChanged(objects: { has(object: object): boolean }, changed: Changed): boolean {
+  return changed.one !== null ? objects.has(changed.one) : reachesAny(objects, changed.many!);
+}
+
+/** The notifiers an edit already called: none, one, or several. */
+type Direct = (() => void) | readonly (() => void)[] | null;
+
+function calledDirectly(direct: Direct, notify: () => void): boolean {
+  if (direct === null) return false;
+  return typeof direct === 'function' ? direct === notify : direct.includes(notify);
+}
+
+/**
+ * A root the edit already notified through its own binding needs no walk to
+ * be found: it stays unwalked until an edit through another binding.
+ */
+function notifiedDirectly(root: Root, direct: Direct): boolean {
+  return calledDirectly(direct, root.notify) || (root.direct !== undefined && calledDirectly(direct, root.direct));
+}
+
+/**
+ * Notify every root whose data includes a changed object, then record the edit.
+ * `direct` are the notifiers the edit already called for the bindings it was
+ * written through (`data[i].label = …` calls `data`'s).
+ */
+function notifyAliases(changed: Changed, edit: Edit, direct: Direct = null): void {
+  if (changed.many !== null && changed.many.size === 0) return;
+  let callbacks: Set<() => void> | null = null;
+  const store = roots();
+  for (const slot of store.unwalked) {
+    if (slot.root === null) store.unwalked.delete(slot);
+    else if (!notifiedDirectly(slot.root, direct)) walk(slot.root, slot);
+  }
+  // Copied before notifying: walks and records change these buckets.
+  let candidates: Iterable<Slot> | null = null;
+  if (changed.one !== null) {
+    const held = store.holders.get(changed.one);
+    if (held !== undefined && held.size > 0) candidates = [...held];
+  } else {
+    const all = new Set<Slot>();
+    for (const object of changed.many!) {
+      for (const slot of store.holders.get(object) ?? []) all.add(slot);
+    }
+    candidates = all;
+  }
+  for (const slot of candidates ?? []) {
+    if (slot.root === null) continue;
+    if (notifies(slot.root, changed, edit, slot)) {
+      if (!notifiedDirectly(slot.root, direct)) (callbacks ??= new Set()).add(slot.root.notify);
+      // After an unknown edit, walk again before the next lookup.
+      if (!reaches.has(slot.root)) store.unwalked.add(slot);
+    }
+  }
+  // Module and factory roots: one per shared binding, so few; each is checked on every edit.
+  for (const reference of sharedRoots) {
+    const owner = reference.deref();
+    if (owner === undefined) {
+      sharedRoots.delete(reference);
+      continue;
+    }
+    for (const root of rootsOfShared.get(owner) ?? []) {
+      if (notifiedDirectly(root, direct)) {
+        // Already notified. Without a current reach, walking this root would
+        // only build an index this edit does not need; the next edit made
+        // through another binding walks it then, as for any unwalked root.
+        const known = reaches.get(root);
+        if (known === undefined || !Object.is(known.value, readRoot(root))) {
+          reaches.delete(root);
+          continue;
+        }
+        notifies(root, changed, edit);
+        continue;
+      }
+      if (notifies(root, changed, edit)) (callbacks ??= new Set()).add(root.notify);
+    }
+  }
+  if (callbacks !== null) for (const notify of callbacks) notify();
+}
+
+/** Whether `root` reaches a changed object; keeps its reach (and index) up to date. */
+function notifies(root: Root, changed: Changed, edit: Edit, slot?: Slot): boolean {
+  const known = reaches.get(root);
+  // A root that now holds another value is walked again; that walk already
+  // sees the edit.
+  let reach = known !== undefined && Object.is(known.value, readRoot(root)) ? known : walk(root, slot);
+  if (!reachesChanged(reach.objects, changed)) return false;
+  // An edit of the root's own value is a hit however stale the rest of the set
+  // is; only a hit on an object it may have dropped needs a new walk.
+  const ownValue = isObject(reach.value)
+    && (changed.one !== null ? changed.one === reach.value : changed.many!.has(reach.value));
+  if (reach === known && reach.stale && !ownValue) {
+    reach = walk(root, slot);
+    if (!reachesChanged(reach.objects, changed)) return false;
+  } else if (reach === known) {
+    record(root, reach, edit, slot);
+  }
+  return true;
+}
+
+function record(root: Root, reach: Reach, edit: Edit, slot?: Slot): void {
+  if (edit.kind === 'unknown' || edit.kind === 'receiver' && reach.untracked) {
+    // Native methods can move a getter's result into an own data element.
+    // A descriptor-only reach cannot enumerate those additions in advance.
+    reaches.delete(root);
+    return;
+  }
+  // Incremental indexing can encounter the same reflection failures as a full
+  // walk. A successful update clears this guard; a throw leaves a full retry.
+  slot?.store.unwalked.add(slot);
+  if (edit.kind === 'receiver') {
+    // Do not index the temporary arguments array, converting parameters or a
+    // comparator: none of those containers become data owned by the receiver.
+    for (let index = edit.from; index < edit.to; index++) {
+      extendReach(reach, edit.added[index], slot);
+    }
+  } else {
+    extendReach(reach, edit.added, slot);
+  }
+  slot?.store.unwalked.delete(slot);
+  if (edit.kind === 'receiver' || edit.removed) reach.stale = true;
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null && (typeof value === 'object' || typeof value === 'function');
+}
+
+/**
+ * What storing at `object[key]` will do to the data, read before the store.
+ * Descriptors are read so that no getter runs; a setter can do anything.
+ */
+function storeEdit(object: object, key: PropertyKey, value: unknown): Edit {
+  try {
+    // Shrinking an array drops its elements without touching their descriptors.
+    if (Array.isArray(object) && key === 'length') return { kind: 'store', added: undefined, removed: true };
+    for (let owner: object | null = object; owner !== null; owner = Object.getPrototypeOf(owner)) {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+      if (descriptor === undefined) continue;
+      if (!('value' in descriptor)) return { kind: 'unknown' };
+      // An inherited data field is shadowed by a new own field.
+      const removed = owner === object && isObject(descriptor.value);
+      return { kind: 'store', added: value, removed };
+    }
+    return { kind: 'store', added: value, removed: false };
+  } catch {
+    // The store itself is the authored code's to attempt.
+    return { kind: 'unknown' };
+  }
+}
+
+/** The own field, or none when a proxy will not say (see `reachable`). */
+function ownField(object: object, key: PropertyKey): PropertyDescriptor | undefined {
+  try {
+    return Object.getOwnPropertyDescriptor(object, key);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One object's own state, with child objects by identity. Data descriptors
+ * avoid running getters merely to check for a mutation.
+ */
+function snapshot(object: object): unknown[] {
+  try {
+    return readSnapshot(object);
+  } catch {
+    return [object];
+  }
+}
+
+function readSnapshot(object: object): unknown[] {
+  const result: unknown[] = [object, Object.getPrototypeOf(object)];
+  if (object instanceof Map) {
+    result.push('map', object.size);
+    Map.prototype.forEach.call(object, (value: unknown, key: unknown) => result.push(key, value));
+  } else if (object instanceof Set) {
+    result.push('set', object.size);
+    Set.prototype.forEach.call(object, (item: unknown) => result.push(item));
+  } else if (object instanceof Date) {
+    result.push(Date.prototype.getTime.call(object));
+  } else if (ArrayBuffer.isView(object)) {
+    const bytes = new Uint8Array(object.buffer, object.byteOffset, object.byteLength);
+    result.push(bytes.length, ...bytes);
+  } else if (object instanceof ArrayBuffer) {
+    result.push(object.byteLength, ...new Uint8Array(object));
+  } else if (object instanceof WeakMap || object instanceof WeakSet) {
+    // Its entries cannot be listed, so an edit cannot be seen: a call that reaches one
+    // may have made one, and a new object here never compares equal. Not during a
+    // render, where `cache.set(key, compute())` fills a cache and reporting would loop.
+    result.push(isBuilding() && !isEffectInvocation() ? null : {});
+  }
+  const keys = Reflect.ownKeys(object);
+  result.push(keys.length);
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key)!;
+    result.push(key, descriptor.enumerable, descriptor.configurable);
+    if ('value' in descriptor) result.push(descriptor.writable, descriptor.value);
+    else result.push(descriptor.get, descriptor.set);
+  }
+  return result;
+}
+
+interface Observation { finish<T>(result: T): T; recover(): void }
+interface MutationStore {
+  readonly pending: Set<WeakRef<Observation>>;
+  readonly unrecovered: Map<WeakRef<Observation>, Observation>;
+  queued: boolean;
+}
+
+function mutationStore(): MutationStore {
+  return getExtensionStore('aw:mutations', () => ({
+    pending: new Set(),
+    unrecovered: new Map(),
+    queued: false,
+  }));
+}
+
+function recoverObservation(state: MutationStore, reference: WeakRef<Observation>): void {
+  const observation = state.unrecovered.get(reference) ?? reference.deref();
+  if (observation === undefined) {
+    state.pending.delete(reference);
+  } else {
+    observation.recover();
+  }
+  state.unrecovered.delete(reference);
+}
+
+function recoverPending(state: MutationStore): void {
+  for (const reference of state.pending) {
+    recoverObservation(state, reference);
+  }
+}
+
+export function recoverMutations(): void {
+  recoverPending(mutationStore());
+}
+
+/** One task recovery per application; successful calls leave no payload behind. */
+function scheduleRecovery(): void {
+  const state = mutationStore();
+  if (state.queued || state.pending.size === 0) {
+    return;
+  }
+  const runtime = getActiveApplicationRuntime();
+  state.queued = true;
+  globalThis.queueMicrotask(() => {
+    state.queued = false;
+    runInApplicationRuntime(runtime, () => recoverPending(state));
+  });
+}
+
+export function resumeMutations(): void {
+  scheduleRecovery();
+}
+
+export function captureMutationScope(): () => void {
+  const state = mutationStore();
+  const pending = state.pending;
+  const before = new Set(pending);
+  return () => {
+    for (const reference of pending) {
+      if (!before.has(reference)) {
+        recoverObservation(state, reference);
+      }
+    }
+  };
+}
+
+recoveryHooks.recoverMutations = recoverMutations;
+recoveryHooks.resumeMutations = resumeMutations;
+recoveryHooks.captureMutations = captureMutationScope;
+
+/**
+ * The native promise an `async` function returns. Only that: a data value such as a
+ * `$fetch` resource can have its own `then`, and must come back from the call unchanged.
+ */
+function isPromiseLike(value: unknown): value is Promise<unknown> {
+  return value instanceof Promise;
+}
+
+function differs(prior: readonly unknown[], after: readonly unknown[]): boolean {
+  return prior.length !== after.length || prior.some((value, i) => !Object.is(value, after[i]));
+}
+
+/**
+ * A read's data changed exactly when one of the objects it reached changed
+ * shallowly, or the read now gives another value. So one shallow snapshot per
+ * reached object answers both questions: which reads to notify, and which
+ * objects other roots may share.
+ *
+ * `packageReads` lists the reads holding a value an uncompiled package made
+ * (`compiler/src/features/handlers/package-values.ts`). Such a value can
+ * keep its state in a closure or a private field, where no snapshot sees it:
+ * `store.setState(…)` on a zustand store changes nothing the store object
+ * shows. Those reads are notified when the call ends whatever the snapshot
+ * says, and their readers compare what they read. Not while a computation runs:
+ * a render or an effect calling `store.getState()` would wake every other reader
+ * of the store, and two of them would keep waking each other.
+ */
+export function observeMutation(
+  reads: readonly (() => unknown)[],
+  notify: readonly (() => void)[],
+  packageReads?: readonly number[],
+): Observation {
+  let hidden = packageReads !== undefined && !tracking() ? packageReads : undefined;
+  let activeReads = reads;
+  let notifications = notify;
+  let values: unknown[] = [];
+  let reached: Set<object>[] = [];
+  const objects = new Map<object, unknown[]>();
+  function observe(): void {
+    values = activeReads.map((read) => read());
+    reached = values.map((value) => {
+      const found = new Set<object>();
+      reachable(value, (object) => {
+        found.add(object);
+        if (!objects.has(object)) objects.set(object, snapshot(object));
+      });
+      return found;
+    });
+  }
+  observe();
+
+  const state = mutationStore();
+  const pending = state.pending;
+  let complete = false;
+  // While an async call awaits, other code runs and makes its own edits. Those are not the
+  // call's: an object another edit already reported since the last check is skipped (its
+  // readers are already re-reading it), and a read that now gives another value is skipped
+  // too, since the call cannot rebind its caller's variables and compiled code reports its
+  // own assignments.
+  let awaiting = false;
+  let checkedAt = 0;
+  function reportedElsewhere(object: object): boolean {
+    return awaiting && timed && (editedAt.get(object) ?? 0) > checkedAt;
+  }
+  const observation: Observation & { check(final: boolean): void; settle(): void } = {
+    finish(result) {
+      if (complete) return result;
+      if (isPromiseLike(result)) {
+        // An async call returns at its first `await`, before the edits that follow it.
+        // Report what changed so far, and stay pending: each resume after an `await`
+        // recovers pending observations, and the call's end is the final check.
+        // The end is watched on a side chain and the caller gets the call's own promise:
+        // whoever awaits it still receives its failure, and a call its creator keeps quiet
+        // (a cancelled server action, `data/src/transparent-actions.ts`) stays quiet.
+        this.check(false);
+        awaiting = true;
+        checkedAt = clock;
+        const settle = () => this.settle();
+        result.then(settle, settle);
+        return result;
+      }
+      this.settle();
+      return result;
+    },
+    settle() {
+      if (complete) return;
+      this.check(true);
+      complete = true;
+      pending.delete(reference);
+      state.unrecovered.delete(reference);
+      // A caller may retain this completed handle, and many calls can finish
+      // before the task yields. Neither case should retain observed data or
+      // the callbacks that close over it until deferred recovery runs.
+      activeReads = [];
+      notifications = [];
+      values = [];
+      reached = [];
+      objects.clear();
+    },
+    recover() {
+      this.check(false);
+    },
+    check(final) {
+      if (complete) return;
+      const changed = new Set<object>();
+      for (const [object, prior] of objects) {
+        const after = snapshot(object);
+        if (differs(prior, after) && !reportedElsewhere(object)) changed.add(object);
+        objects.set(object, after);
+      }
+      // A package's value counts as changed itself, so the roots holding it elsewhere (an
+      // imported store's module) are found as an edit's are.
+      for (const index of hidden ?? []) {
+        const value = activeReads[index]!();
+        if (value !== null && (typeof value === 'object' || typeof value === 'function')) changed.add(value);
+      }
+      // Stamp before notifying: a notified owner can update synchronously.
+      for (const object of changed) stamp(object);
+      let moved = false;
+      activeReads.forEach((read, index) => {
+        const value = read();
+        const replaced = !Object.is(value, values[index]);
+        moved ||= replaced;
+        if ((replaced && !awaiting) || reachesAny(reached[index]!, changed) || hidden?.includes(index) === true) {
+          notifications[index]!();
+        }
+      });
+      // Once: a recovery after a throw stands for the end of the call.
+      hidden = undefined;
+      // The next check of an awaiting call skips only edits reported after this one.
+      if (awaiting) checkedAt = clock;
+      // A later recovery compares with what each read reaches now.
+      if (!final && (moved || changed.size > 0)) observe();
+      notifyAliases({ one: null, many: changed }, { kind: 'unknown' });
+    },
+  };
+  const reference = new WeakRef(observation);
+  pending.add(reference);
+  // An exception can abandon the native call before finish. Keep its observer
+  // alive until its first recovery, even if GC runs before that boundary. An
+  // awaiting call keeps its own handle alive after recovery through native JS.
+  state.unrecovered.set(reference, observation);
+  // A call that throws cannot execute finish. Preserve completed edits at the
+  // next boundary; authored catches perform the same recovery synchronously.
+  scheduleRecovery();
+  return observation;
+}
+
+/**
+ * `receiver.push(...args)` and the other methods the compiler knows edit only
+ * their receiver (`compiler/src/optimize/method-facts.ts`). The native call
+ * runs, then the receiver is reported.
+ *
+ * An edit that changes nothing (`[].pop()`, `push()` with no items, sorting a
+ * sorted array) re-runs nothing. Those methods change an array exactly when they
+ * change its length, or are compared with a copy, which their own O(n) work
+ * already costs. A receiver that is not an array has its own method, so it is
+ * always reported.
+ */
+export function editArray(receiver: any, method: string, args: unknown[], notify: () => void): unknown {
+  const array = arrayIsArray(receiver);
+  const resizes = method === 'push' || method === 'pop' || method === 'shift' || method === 'unshift';
+  const length = array ? receiver.length : 0;
+  const before: unknown[] | null = array && !resizes ? receiver.slice() : null;
+
+  const result = receiver[method](...args);
+
+  if (array && (before === null ? receiver.length === length : !arrayChanged(before, receiver))) return result;
+
+  stamp(receiver);
+  notify();
+
+  // Only these arguments become the receiver's data: never a comparator or an index.
+  const from = method === 'splice' ? 2 : method === 'sort' ? 1 : 0;
+  notifyAliases({ one: receiver, many: null }, { kind: 'receiver', added: args, from, to: args.length }, notify);
+  return result;
+}
+
+function arrayChanged(before: readonly unknown[], after: readonly unknown[]): boolean {
+  if (before.length !== after.length) return true;
+  for (let index = 0; index < before.length; index++) {
+    if (!Object.is(before[index], after[index])) return true;
+  }
+  return false;
+}
+
+/**
+ * ToPropertyKey: strings and symbols are keys already, and a number converts
+ * by ToString, which `String` performs without running authored code. Any
+ * other value can run `toString`/`valueOf`/`Symbol.toPrimitive`, so it goes
+ * through a computed property name, which converts exactly once.
+ */
+function propertyKey(key: unknown): PropertyKey {
+  if (typeof key === 'string' || typeof key === 'symbol') return key;
+  if (typeof key === 'number') return String(key);
+  return Reflect.ownKeys({ [key as PropertyKey]: 0 })[0]!;
+}
+
+export function mutationTarget(object: any, key: any, notify: () => void) {
+  // Computed property names perform ToPropertyKey before evaluating the RHS.
+  const property = propertyKey(key);
+  return {
+    get value() { return object[property]; },
+    set value(value: unknown) {
+      const edit = storeEdit(object, property, value);
+      // A store of what the field already holds changes nothing, and re-runs nothing.
+      const own = ownField(object, property);
+      const same = own !== undefined && 'value' in own && Object.is(own.value, value);
+      object[property] = value;
+      if (same || isRefNode(object)) return;
+      stamp(object);
+      notify();
+      notifyAliases({ one: object, many: null }, edit, notify);
+    },
+  };
+}
+
+/**
+ * Computing a plain object literal again. The object stays, with its edits, and only the
+ * fields whose own inputs changed are stored (`keys`; a field that did not is `false`).
+ * With no object yet to keep, because the value was waiting for a source, or if it is
+ * waiting now, the new value replaces it.
+ */
+export function mergeFields(
+  current: any, next: any, keys: readonly (string | false)[], notify: () => void,
+): unknown {
+  if (!isPlainObject(current) || !isPlainObject(next)) {
+    notify();
+    return next;
+  }
+  for (const key of keys) {
+    if (key !== false) mutationTarget(current, key, notify).value = next[key];
+  }
+  return current;
+}
+
+function isPlainObject(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  try {
+    return Object.getPrototypeOf(value) === Object.prototype;
+  } catch {
+    return false;
+  }
+}
+
+export function deleteMutation(object: any, key: any, notify: () => void): boolean {
+  const had = ownField(object, key) !== undefined;
+  const result = delete object[key];
+  if (!had) return result;
+  stamp(object);
+  notify();
+  notifyAliases({ one: object, many: null }, { kind: 'store', added: undefined, removed: true }, notify);
+  return result;
+}
+
+/** Private and super references stay lexically inside their declaring class. */
+export function receiverMutationTarget(read: () => any, write: (value: any) => void, object: object) {
+  return {
+    get value() { return read(); },
+    set value(value: unknown) {
+      write(value);
+      stamp(object);
+      // Reading the old value could run a private or inherited getter.
+      notifyAliases({ one: object, many: null }, { kind: 'store', added: value, removed: true });
+    },
+  };
+}

@@ -1,0 +1,39 @@
+{
+  "name": "@auwla/language-service",
+  "version": "0.0.5",
+  "description": "TypeScript language-service diagnostics and code fixes for auwla",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.cjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.cjs",
+      "default": "./dist/index.cjs"
+    }
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts && tsc6 -p tsconfig.build.json",
+    "test": "bun test --isolate ./tests"
+  },
+  "dependencies": {
+    "@auwla/compiler": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.7 <7"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

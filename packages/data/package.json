@@ -1,0 +1,38 @@
+{
+  "name": "@auwla/data",
+  "version": "0.0.5",
+  "description": "Browser-first fetch resources and callable actions for auwla",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js",
+      "default": "./dist/internal.js"
+    },
+    "./json-loss": {
+      "types": "./dist/json-loss.d.ts",
+      "import": "./dist/json-loss.js",
+      "default": "./dist/json-loss.js"
+    }
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts && tsc -p tsconfig.build.json",
+    "test": "bun test --isolate ./tests && bun check -p tsconfig.test.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@auwla/runtime": "workspace:*"
+  }
+}

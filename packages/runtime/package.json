@@ -1,0 +1,71 @@
+{
+  "name": "@auwla/runtime",
+  "version": "0.0.9",
+  "description": "Dependency-free runtime for auwla's compiler-analyzed DOM updates",
+  "type": "module",
+  "auwla": {
+    "runtimeABI": [1]
+  },
+  "sideEffects": [
+    "./dist/server.js",
+    "./dist/hydrate.js",
+    "./src/server.ts",
+    "./src/hydrate.ts"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
+      },
+      "types": "./dist/index.d.ts",
+      "import": "./dist/server.js",
+      "default": "./dist/server.js"
+    },
+    "./client": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./hydrate": {
+      "types": "./dist/hydrate.d.ts",
+      "import": "./dist/hydrate.js",
+      "default": "./dist/hydrate.js"
+    },
+    "./hydrate-program": {
+      "types": "./dist/hydrate-program.d.ts",
+      "import": "./dist/hydrate-program.js",
+      "default": "./dist/hydrate-program.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js",
+      "default": "./dist/server.js"
+    },
+    "./hot": {
+      "types": "./dist/hot.d.ts",
+      "import": "./dist/hot.js",
+      "default": "./dist/hot.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    },
+    "./transition": {
+      "types": "./dist/transition.d.ts",
+      "import": "./dist/transition.js",
+      "default": "./dist/transition.js"
+    }
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts && tsc -p tsconfig.build.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

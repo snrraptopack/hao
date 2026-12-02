@@ -1,15 +1,11 @@
 # dependencies (bun install)
-
-# Ignore lockfiles at repo root so CI installs from app directories only
-# (keeps per-app locks like website/package-lock.json intact)
-/bun.lock
-/package-lock.json
 node_modules
 
 # output
 out
 dist
-dist-app/
+dist.next
+.wrangler
 *.tgz
 
 # code coverage
@@ -31,6 +27,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # caches
 .eslintcache
 .cache
+
 *.tsbuildinfo
 
 # IntelliJ based IDEs
@@ -38,5 +35,9 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # Finder (MacOS) folder config
 .DS_Store
+.cache/
+tests/dbg-out.txt
 
-.auwla
+# generated framework artifacts (declarations, routes)
+.auwla/
+.tmp-bundle/

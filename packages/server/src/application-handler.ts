@@ -1,0 +1,625 @@
+/**
+ * Internal application request handler.
+ *
+ * Combines normalized routes, middleware, page rendering, and the
+ * same-origin in-memory `$fetch` bridge behind serve().
+ */
+import { createStorage, rootFactoryStore } from '@auwla/runtime/server';
+import { normalizeRoutePath, resolveRoutePath } from '@auwla/router';
+import { RoutedPreparationRedirectError } from '@auwla/router/internal';
+import { createDataRuntime, runWithDataRuntime } from '@auwla/data';
+import {
+  createServerRouter,
+  installServerPageFetch,
+  type RegisteredServerState,
+  type RegisteredServerPlatform,
+  type RegisteredServerServices,
+  type ServerContext,
+  type ServerMiddleware,
+  type ServerMiddlewareGroup,
+  type ServerRoute,
+  type ServerRouter,
+  type ServerDispatchOptions,
+} from './http-router';
+import {
+  composeDocumentStream,
+  loadDocumentTemplate,
+  splitDocumentTemplate,
+  type DocumentTemplate,
+} from './document';
+import {
+  render,
+  type RenderOptions,
+  type ServerComponent,
+} from './index';
+import type { RenderSettlement } from './session';
+import { prepareRenderToReadableStream } from './stream';
+import type { ServerIntegration } from './integration';
+import { withRouteStyles } from './route-styles';
+import { withCspNonce, withPageHead } from './page-head';
+import { enhancedFormResponse, isFormRequest, submitNativeForm } from './native-forms';
+import { bodyTooLarge, limitBody } from './request-body';
+import { forwardedRequest } from './forwarded';
+import { answerInTime } from './request-timeout';
+import { startAfterWork, type AfterWork } from './after';
+import { belowBase } from './base-path';
+import { traceOf, type TraceEvent, type TraceHook } from './trace';
+import type { InternalServerFunctionRoute } from './handler-results';
+
+/**
+ * How one SSR root renders and is delivered. Application defaults merge
+ * with per-`app.ssr()` overrides.
+ */
+export interface RenderPolicy {
+  /**
+   * `resolve` (default) awaits request data; `shell` serializes pending UI;
+   * `stream` sends the shell, then each region as its data settles. Buffered
+   * delivery settles a `stream` render like `resolve`.
+   */
+  readonly mode?: RenderOptions['mode'];
+  /**
+   * Per-request Content Security Policy nonce, in every mode: it goes on the inline scripts
+   * `stream` mode sends, on a server page's `<style>` elements, and in
+   * `<meta property="csp-nonce">`, from which the browser takes it for the styles it adds.
+   */
+  readonly nonce?: (request: Request) => string | undefined;
+  /** Emit hydration markers and the payload (default `true`). */
+  readonly markers?: boolean;
+  /** Soft settle budget in ms; delivery without a browser rejects incomplete data. */
+  readonly timeout?: number;
+  /** Hard budget in ms for the whole render, route preparation included. */
+  readonly deadline?: number;
+  /**
+   * `stream` (default) commits status and headers as soon as route
+   * preparation has decided the response (authentication, redirects, routed
+   * data), flushes the document head immediately, and streams the
+   * application when it completes. `buffer` responds only with the complete
+   * document, so any failure can still change the status.
+   *
+   * With `mode: 'resolve'`, markup and payload are emitted together after
+   * success. `mode: 'stream'` sends a complete shell followed by region
+   * replacements. Failure after the shell leaves undelivered sources for the
+   * browser to fetch; failure before it leaves a client-rendered outlet.
+   * Compiler-proven pages without browser code are buffered so incomplete
+   * data and render failures remain response errors before headers commit.
+   */
+  readonly delivery?: 'stream' | 'buffer';
+}
+
+export interface SsrTarget {
+  readonly component: ServerComponent;
+  readonly policy: RenderPolicy;
+}
+
+export interface RenderReport {
+  readonly url: URL;
+  readonly delivery: 'stream' | 'buffer';
+  readonly outcome:
+    | RenderSettlement['status']
+    | 'redirect'
+    | 'deadline'
+    | 'aborted'
+    | 'error';
+  /** Time spent waiting for request data in `resolve` mode. */
+  readonly settleMs?: number;
+  /** Request-relative render duration, preparation through serialization. */
+  readonly durationMs: number;
+  /** Set when the render did not complete. */
+  readonly error?: unknown;
+}
+
+export interface ApplicationHandlerOptions<
+  TLocals extends object = RegisteredServerState,
+  TPlatform = RegisteredServerPlatform,
+  TServices extends object = RegisteredServerServices,
+> {
+  readonly resolveApp?: (
+    context: ServerContext<TLocals, TPlatform, TServices>,
+  ) => SsrTarget | undefined;
+  readonly document?: string | URL;
+  readonly documentTemplate?: string;
+  readonly resolveDocumentTemplate?: (request: Request) => string | undefined | Promise<string | undefined>;
+  readonly resolveAsset?: ServerIntegration['assets'];
+  /** The stylesheets each lazily loaded route component's chunk brings (`route-styles.ts`). */
+  readonly routeStyles?: ServerIntegration['routeStyles'];
+  readonly middleware?: readonly ServerMiddleware<TLocals, TPlatform, TServices>[];
+  readonly routes?: readonly ServerRoute<TLocals, TPlatform, TServices>[];
+  readonly groups?: readonly ServerMiddlewareGroup<TLocals, TPlatform, TServices>[];
+  readonly render?: RenderPolicy;
+  readonly onRender?: (
+    report: RenderReport,
+    context: ServerContext<TLocals, TPlatform, TServices>,
+  ) => void;
+  readonly init?: ResponseInit;
+  readonly createState?: (request: Request) => TLocals;
+  readonly createPlatform?: (request: Request) => TPlatform | undefined;
+  readonly services: TServices;
+  /** Idle live SSE keep-alive interval in milliseconds; defaults to 15,000. */
+  readonly liveHeartbeatInterval?: number;
+  /** Other origins whose pages may call this application's server functions. */
+  readonly trustedOrigins?: ReadonlySet<string>;
+  /** The largest request body, in bytes. */
+  readonly maxBodySize?: number;
+  /** Read the address the browser asked for from a proxy's `X-Forwarded-*` headers (`forwarded.ts`). */
+  readonly trustProxy?: boolean;
+  /** Live sessions open at a time, one per tab. */
+  readonly maxLiveSessions?: number;
+  /** How long a request may take to start its answer, in milliseconds; `0` for no limit (`request-timeout.ts`). */
+  readonly requestTimeout?: number;
+  /** Told about every request, server function call, page render and live read (`trace.ts`). */
+  readonly onTrace?: TraceHook;
+  /** The path the application is served below (`/app`), taken off its own endpoints (`base-path.ts`). */
+  readonly base?: string;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly onError?: (
+    error: unknown,
+    context: ServerContext<TLocals, TPlatform, TServices>,
+  ) => Response | Promise<Response>;
+}
+
+export type ApplicationHandler = (request: Request, options?: ServerDispatchOptions<object, unknown, object>) => Promise<Response>;
+
+interface ActiveServerContext {
+  readonly context: ServerContext<object, unknown, object>;
+  readonly dispatchDepth: number;
+  /** Work for after the answer (`after()`), the answer once the middleware has it, and whether it came. */
+  after?: AfterWork[];
+  answer?: Promise<unknown>;
+  answered?: boolean;
+}
+
+/**
+ * Run `work` once the request is answered, without the browser waiting for it: a receipt to send, a
+ * cache to warm, a log to ship (`after.ts`). Workers are kept running for it with `waitUntil`; a built
+ * Bun or Node server waits for it before it stops. Outside a request, as in a job, it starts at once.
+ */
+export function after(work: AfterWork): void {
+  const active = activeServerContext.getStore();
+  if (active === undefined) {
+    startAfterWork([work], undefined);
+  } else if (active.answered === true) {
+    startAfterWork([work], active.context.platform);
+  } else if (active.after !== undefined) {
+    active.after.push(work);
+  } else {
+    active.after = [work];
+    if (active.answer !== undefined) startWhenAnswered(active);
+  }
+}
+
+/** Nothing is added to a request that doesn't ask for work after it. */
+function startWhenAnswered(active: ActiveServerContext): void {
+  const start = (): void => {
+    active.answered = true;
+    startAfterWork(active.after!, active.context.platform);
+  };
+  active.answer!.then(start, start);
+}
+
+const activeServerContext = createStorage<ActiveServerContext>(
+  'auwla:server-context',
+);
+const MAX_DISPATCH_DEPTH = 8;
+const DEFAULT_TIMEOUT = 10_000;
+/**
+ * A browser attaches these to its own same-origin `fetch`. In-memory dispatch
+ * stands in for that request, so it carries them from the page request unless
+ * the call sets them explicitly.
+ */
+const FORWARDED_REQUEST_HEADERS = ['cookie', 'authorization', 'accept-language', 'user-agent'];
+
+function prepareDocument<
+  TLocals extends object,
+  TPlatform,
+  TServices extends object,
+>(
+  options: ApplicationHandlerOptions<TLocals, TPlatform, TServices>,
+): DocumentTemplate | undefined {
+  if (options.document !== undefined && options.documentTemplate !== undefined) {
+    throw new TypeError(
+      'auwla: application handler accepts either a document or documentTemplate, not both',
+    );
+  }
+  const template = options.documentTemplate !== undefined
+    ? splitDocumentTemplate(options.documentTemplate)
+    : options.document !== undefined
+      ? loadDocumentTemplate(options.document)
+      : undefined;
+  if (
+    options.resolveApp !== undefined &&
+    template === undefined && options.resolveDocumentTemplate === undefined
+  ) {
+    throw new TypeError(
+      'auwla: SSR requires a document template',
+    );
+  }
+  return template;
+}
+
+function serverContextMiddleware<
+  TLocals extends object,
+  TPlatform,
+  TServices extends object,
+>(
+  requestFetch: (context: ServerContext<TLocals, TPlatform, TServices>) => typeof globalThis.fetch,
+): ServerMiddleware<TLocals, TPlatform, TServices> {
+  return (context, next) => {
+    const inheritedDepth = activeServerContext.getStore()?.dispatchDepth ?? 0;
+    const active: ActiveServerContext = {
+      context: context as unknown as ServerContext<object, unknown, object>,
+      dispatchDepth: inheritedDepth,
+    };
+    const answer = activeServerContext.run(
+      active,
+      async () => {
+        if (normalizeRoutePath(context.url.pathname).startsWith('/_fn/')) installServerPageFetch(context, requestFetch(context));
+        if (normalizeRoutePath(context.url.pathname) !== '/_aw/routed') return next();
+        const data = createDataRuntime({ fetch: requestFetch(context), baseURL: context.url });
+        const cancel = () => data.clear();
+        context.request.signal.addEventListener('abort', cancel, { once: true });
+        try {
+          context.request.signal.throwIfAborted();
+          return await runWithDataRuntime(data, next);
+        } finally {
+          context.request.signal.removeEventListener('abort', cancel);
+          data.clear();
+        }
+      },
+    );
+    active.answer = answer;
+    // Work asked for before the handler first waited on anything.
+    if (active.after !== undefined) startWhenAnswered(active);
+    return answer;
+  };
+}
+
+function createServerFetch<
+  TLocals extends object,
+  TPlatform,
+  TServices extends object,
+>(
+  router: ServerRouter<TLocals, TPlatform, TServices>,
+  parent: ServerContext<TLocals, TPlatform, TServices>,
+  hostFetch: typeof globalThis.fetch,
+): typeof globalThis.fetch {
+  return ((input, init) => {
+    const url = new URL(
+      input instanceof Request ? input.url : String(input),
+      parent.url,
+    );
+    const signals = [
+      parent.request.signal,
+      input instanceof Request ? input.signal : undefined,
+      init?.signal ?? undefined,
+    ].filter((signal): signal is AbortSignal => signal !== undefined);
+    const signal = signals.length < 2
+      ? signals[0]
+      : AbortSignal.any(signals);
+    const requestInit: RequestInit = {
+      ...init,
+      ...(signal === undefined ? {} : { signal }),
+    };
+    const request = input instanceof Request
+      ? new Request(input, requestInit)
+      : new Request(url, requestInit);
+    const sameOriginRoute = url.origin === parent.url.origin &&
+      (router.matches(url.pathname, request.method) ||
+        router.allowedMethods(url.pathname).length > 0);
+    if (!sameOriginRoute) return hostFetch(request);
+    const headers = new Headers(request.headers);
+    for (const name of FORWARDED_REQUEST_HEADERS) {
+      const value = parent.request.headers.get(name);
+      if (value !== null && !headers.has(name)) headers.set(name, value);
+    }
+    const current = activeServerContext.getStore();
+    const dispatchDepth = (current?.dispatchDepth ?? 0) + 1;
+    if (dispatchDepth > MAX_DISPATCH_DEPTH) {
+      return Promise.reject(new Error(
+        'auwla: in-memory $fetch dispatch exceeded the maximum depth; a route handler appears to fetch itself',
+      ));
+    }
+    return activeServerContext.run(
+      {
+        context: (current?.context ?? parent) as unknown as ServerContext<
+          object,
+          unknown,
+          object
+        >,
+        dispatchDepth,
+      },
+      () => router.dispatch(new Request(request, { headers }), {
+        // In-memory delivery is an optimization, not a different request-state
+        // contract. Each derived dispatch initializes state exactly like the
+        // equivalent browser request, so parallel server functions cannot
+        // mutate the page request or one another through hidden shared locals.
+        ...(parent.platform === undefined ? {} : { platform: parent.platform }),
+        services: parent.services,
+        requestId: parent.requestId,
+      }),
+    );
+  }) as typeof globalThis.fetch;
+}
+
+function htmlResponse(body: BodyInit | null, init: ResponseInit = {}): Response {
+  const headers = new Headers(init.headers);
+  if (!headers.has('content-type')) {
+    headers.set('content-type', 'text/html; charset=utf-8');
+  }
+  // A page can hold one person's data. It may stay in their browser (Back restores it at once) and
+  // nowhere else; `no-store` would take Back away.
+  if (!headers.has('cache-control')) headers.set('cache-control', 'private, no-cache');
+  return new Response(body, { ...init, headers });
+}
+
+/** How a render ended, as a trace says it (`trace.ts`). */
+function traceOutcome(outcome: RenderReport['outcome']): TraceEvent['outcome'] {
+  if (outcome === 'redirect' || outcome === 'aborted' || outcome === 'error') return outcome;
+  if (outcome === 'timeout' || outcome === 'deadline') return 'timeout';
+  return 'ok';
+}
+
+function failureOutcome(error: unknown, request: Request): RenderReport['outcome'] {
+  if (error instanceof RoutedPreparationRedirectError) return 'redirect';
+  const name = (error as { name?: unknown } | null)?.name;
+  if (name === 'TimeoutError') return 'deadline';
+  return request.signal.aborted || name === 'AbortError' ? 'aborted' : 'error';
+}
+
+async function renderPage<
+  TLocals extends object,
+  TPlatform,
+  TServices extends object,
+>(
+  context: ServerContext<TLocals, TPlatform, TServices>,
+  options: ApplicationHandlerOptions<TLocals, TPlatform, TServices>,
+  router: ServerRouter<TLocals, TPlatform, TServices>,
+  template: DocumentTemplate | undefined,
+  nativeFormPaths: ReadonlySet<string>,
+): Promise<Response> {
+  const nativeForm = context.request.method === 'POST' && nativeFormPaths.size > 0 && options.resolveApp?.(context) !== undefined
+    ? await submitNativeForm(context.request, nativeFormPaths, request => router.dispatch(request, {
+      services: context.services,
+      ...(context.platform === undefined ? {} : { platform: context.platform }),
+    }), options.trustedOrigins)
+    : undefined;
+  if (nativeForm instanceof Response) return nativeForm;
+  if (nativeForm === undefined && context.request.method !== 'GET' && context.request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { allow: 'GET, HEAD' },
+    });
+  }
+  const target = options.resolveApp?.(context);
+  if (target !== undefined && options.resolveDocumentTemplate !== undefined) {
+    const source = await options.resolveDocumentTemplate(context.request);
+    if (source !== undefined) template = splitDocumentTemplate(source);
+  }
+  if (target === undefined || template === undefined) {
+    return new Response('Not Found', { status: 404 });
+  }
+
+  const policy: RenderPolicy = { ...options.render, ...target.policy };
+  const markers = policy.markers ?? true;
+  const contract = rootFactoryStore().get(target.component)?.initialDelivery;
+  const initial = template.initial;
+  const requestHtml = initial!==undefined && contract?.browser==='none' && contract.html===undefined;
+  // With no browser program, incomplete request data cannot resume on the
+  // client. Settle and validate the body before committing the response.
+  const delivery = requestHtml || nativeForm !== undefined ? 'buffer' : policy.delivery ?? 'stream';
+  const nonce = policy.nonce?.(context.request);
+  // A streamed page in `resolve` mode answers once its render has finished (FINALIZE N1, below),
+  // so a browser that leaves meanwhile must stop that render: it has no body to cancel yet. HEAD
+  // renders no body, so it answers after preparation as before.
+  const waitsForRender = delivery === 'stream' && (policy.mode ?? 'resolve') === 'resolve' && context.request.method !== 'HEAD';
+  const renderOptions: RenderOptions = {
+    mode: requestHtml || nativeForm !== undefined ? 'resolve' : policy.mode ?? 'resolve',
+    markers,
+    ...(initial === undefined ? {} : { initialKey: initial.key }),
+    timeout: policy.timeout ?? DEFAULT_TIMEOUT,
+    ...(policy.deadline === undefined ? {} : { deadline: policy.deadline }),
+    ...(nonce === undefined ? {} : { nonce }),
+    url: context.url.pathname + context.url.search,
+    fetch: createServerFetch(router, context, options.fetch ?? globalThis.fetch),
+    routedContext: context,
+    ...(nativeForm === undefined ? {} : { nativeForm }),
+    ...(waitsForRender ? { signal: context.request.signal } : {}),
+  };
+  const started = performance.now();
+  const report = (
+    outcome: RenderReport['outcome'],
+    detail: { settleMs?: number; error?: unknown } = {},
+  ): void => {
+    traceOf(context)?.emit('render', context.url.pathname, started, traceOutcome(outcome), detail.error === undefined ? {} : { error: detail.error });
+    if (options.onRender === undefined) {
+      // A page whose render failed still reaches the browser (an empty outlet
+      // the client mounts fresh, or a 500); without onRender, say why here.
+      if (outcome === 'error' || outcome === 'deadline') {
+        console.error(`[auwla] server render of ${context.url.pathname} failed (${outcome}):`, detail.error);
+      }
+      return;
+    }
+    options.onRender({
+      url: context.url,
+      delivery,
+      outcome,
+      durationMs: performance.now() - started,
+      ...detail,
+    }, context);
+  };
+  const settled = (settlement: RenderSettlement): void => {
+    report(settlement.status, settlement.status === 'shell'
+      ? {}
+      : { settleMs: settlement.settleMs });
+  };
+
+  try {
+    if (initial && (initial.key !== contract?.key || initial.target !== contract.target || initial.browser !== contract.browser)) {
+      throw new Error('auwla: page template and server root compiler delivery contracts do not match');
+    }
+    if (delivery === 'buffer') {
+      const result = await render(target.component, renderOptions);
+      settled(result.settlement);
+      const headers = new Headers(options.init?.headers);
+      headers.append('server-timing', serverTiming(result.settlement, performance.now() - started));
+      if (nativeForm !== undefined) {
+        headers.set('cache-control', 'private, no-store');
+        for (const cookie of nativeForm.cookies) headers.append('set-cookie', cookie);
+      }
+      return htmlResponse(
+        withCspNonce(withPageHead(withRouteStyles(template.prefix, result.routeComponents, options.routeStyles), result.head), nonce) +
+          (markers ? result.html + result.scriptTag : result.html) +
+          template.suffix,
+        {
+          ...options.init,
+          // A `$routed` that returned `error(…, { status })`; the page shows a catch-all instead.
+          ...(result.status === undefined ? {} : { status: result.status }),
+          ...(nativeForm === undefined ? {} : { status: nativeForm.status }),
+          headers,
+        },
+      );
+    }
+
+    const application = prepareRenderToReadableStream(target.component, renderOptions);
+    // Commit only once preparation has decided the response: redirects and
+    // gate failures still produce their own status through the error path.
+    // The matched routes are known by now, before any HTML is sent: their styles go in the head.
+    const routeComponents = await application.prepared;
+    // A `$routed` that returned `error(…, { status })`: the page shows a catch-all, with that status.
+    const status = await application.status;
+    // The first render runs at once after preparation. One that fails sends the page with no
+    // head tags of its own, and the stream reports the failure, as before head tags existed.
+    const head = await application.head.catch(() => []);
+    const prefix = withCspNonce(withPageHead(withRouteStyles(template.prefix, routeComponents, options.routeStyles), head), nonce);
+    if (waitsForRender) {
+      // The page waits for all its data anyway, so it waits for its render too before answering
+      // (FINALIZE N1): a render that throws answers 500, not an empty page with 200 that a
+      // crawler would index. The document still goes with it, its outlet empty, so the browser
+      // renders the page itself, as a component that needs the browser expects. Nothing waits on
+      // a reader here: only `stream` mode's regions do.
+      const failed = await application.ready.then(
+        (settlement) => { settled(settlement); return undefined; },
+        (error: unknown) => ({ error }),
+      );
+      if (failed !== undefined) {
+        report(failureOutcome(failed.error, context.request), { error: failed.error });
+        // The render is over; release its unread stream.
+        void application.stream.cancel().catch(() => {});
+        return htmlResponse(prefix + (developmentRenderFailure(failed.error, context.url) ?? '') + template.suffix, {
+          ...options.init,
+          status: 500,
+        });
+      }
+    } else {
+      application.ready.then(settled, (error: unknown) => {
+        report(failureOutcome(error, context.request), { error });
+      });
+    }
+    return htmlResponse(
+      composeDocumentStream({
+        prefix,
+        body: application.stream,
+        suffix: template.suffix,
+        // Post-commit failure: leave the outlet empty so the client mounts
+        // fresh; the failure is reported through `onRender`. In development
+        // the page also shows it (`developmentRenderFailure`).
+        onBodyError: (error) => developmentRenderFailure(error, context.url),
+      }),
+      status === undefined ? options.init : { ...options.init, status },
+    );
+  } catch (error) {
+    let failure = error;
+    let location: URL | undefined;
+    if (error instanceof RoutedPreparationRedirectError) {
+      // Same destination rules as client navigation: application-relative only.
+      const to = String(error.redirect.to);
+      try {
+        location = new URL(resolveRoutePath(context.url.pathname, to), context.url);
+      } catch (cause) {
+        failure = new TypeError(
+          `auwla: route preparation redirect '${to}' must stay on the application origin`,
+          { cause },
+        );
+      }
+    }
+    report(failureOutcome(failure, context.request), { error: failure });
+    if (location === undefined) throw failure;
+    return Response.redirect(location, 302);
+  }
+}
+
+/**
+ * A development host can show a page whose render failed, where the page would have been: Vite's
+ * dev server installs this function in its process and gives the markup of its error overlay
+ * (`packages/vite/src/dev-recovery.ts`). A built server has none, and the outlet stays empty.
+ */
+const DEVELOPMENT_RENDER_FAILURE = Symbol.for('auwla:development-render-failure');
+
+function developmentRenderFailure(error: unknown, url: URL): string | undefined {
+  const show = (globalThis as Record<symbol, unknown>)[DEVELOPMENT_RENDER_FAILURE];
+  return typeof show === 'function' ? (show as (error: unknown, url: URL) => string | undefined)(error, url) : undefined;
+}
+
+function serverTiming(settlement: RenderSettlement, durationMs: number): string {
+  const total = `ssr;dur=${durationMs.toFixed(1)};desc="${settlement.status}"`;
+  return settlement.status === 'shell'
+    ? total
+    : `${total}, ssr-settle;dur=${settlement.settleMs.toFixed(1)}`;
+}
+
+/** Build the Web handler from serve()'s normalized application declarations. */
+export function createApplicationHandler<
+  TLocals extends object = RegisteredServerState,
+  TPlatform = RegisteredServerPlatform,
+  TServices extends object = RegisteredServerServices,
+>(
+  options: ApplicationHandlerOptions<TLocals, TPlatform, TServices>,
+): ApplicationHandler {
+  const template = prepareDocument(options);
+  const nativeFormPaths = new Set(
+    (options.routes ?? [])
+      .filter(route => (route as InternalServerFunctionRoute<TLocals, TPlatform, TServices>).__awNativeForm)
+      .map(route => route.path),
+  );
+  let router: ServerRouter<TLocals, TPlatform, TServices>;
+  router = createServerRouter({
+    routes: options.routes ?? [],
+    groups: options.groups,
+    middleware: [serverContextMiddleware(context =>
+      createServerFetch(router, context, options.fetch ?? globalThis.fetch)), ...(options.middleware ?? [])],
+    createState: options.createState,
+    createPlatform: options.createPlatform,
+    services: options.services,
+    onError: options.onError,
+    ...(options.onTrace === undefined ? {} : { onTrace: options.onTrace }),
+    liveHeartbeatInterval: options.liveHeartbeatInterval,
+    ...(options.trustedOrigins === undefined ? {} : { trustedOrigins: options.trustedOrigins }),
+    ...(options.maxLiveSessions === undefined ? {} : { maxLiveSessions: options.maxLiveSessions }),
+    fallback: async context => {
+      const asset = await options.resolveAsset?.(context.request, context.platform);
+      return asset ?? renderPage(context, options, router, template, nativeFormPaths);
+    },
+  });
+  const dispatch = (request: Request, dispatchOptions: Parameters<ApplicationHandler>[1]) =>
+    router.dispatch(request, dispatchOptions as ServerDispatchOptions<TLocals, TPlatform, TServices>);
+  const limitedDispatch = async (request: Request, dispatchOptions: Parameters<ApplicationHandler>[1]) => {
+    const limit = options.maxBodySize;
+    if (limit === undefined || request.method === 'GET' || request.method === 'HEAD') return dispatch(request, dispatchOptions);
+    const limited = limitBody(request, limit);
+    if (limited.exceeded()) return bodyTooLarge(limit);
+    const response = await dispatch(limited.request, dispatchOptions);
+    // Whatever the reader of the body made of its failure: a 400, a 500, or an answer of its own.
+    if (!limited.exceeded()) return response;
+    await response.body?.cancel();
+    return bodyTooLarge(limit);
+  };
+  return async (received, dispatchOptions) => {
+    const proxied = options.trustProxy === true ? forwardedRequest(received) : received;
+    const request = options.base === undefined ? proxied : belowBase(proxied, options.base);
+    const answer = limitedDispatch(request, dispatchOptions);
+    const response = await (options.requestTimeout === undefined ? answer : answerInTime(request, answer, options.requestTimeout));
+    if (request.method === 'POST' && isFormRequest(request) && nativeFormPaths.has(new URL(request.url).pathname)) {
+      return enhancedFormResponse(request, response);
+    }
+    return response;
+  };
+}

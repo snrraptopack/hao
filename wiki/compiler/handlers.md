@@ -1,0 +1,573 @@
+# Handlers, writes and mutation
+
+**Folder:** `features/handlers/` (component-local assignment/update planning and emission built).
+
+## What it does
+
+Finds every place that changes state and makes the UI update after it.
+
+## Files and current slice
+
+| File | What it does |
+| --- | --- |
+| `plan.ts` | Groups graph write sites by native assignment/update/loop operation and binding identity; identifies readonly targets |
+| `dom.ts` | Preserves native operations and their results, bumps local versions, marks pending commits and preserves const errors |
+| `dom.test.ts` | Executes compiled modules to verify write semantics, scope, per-instance state and site replay |
+| `mutations.ts` | Emits direct member-store targets and delete notifications; replay uses silent versions |
+| `mutations.test.ts` | Native computed-key order, receiver/logical semantics, partial patterns and member loop targets |
+| `receivers.ts` | Plans and emits this/private/super store targets with lexical class access |
+| `callbacks.ts` | A function that writes state and is handed to other code commits as it returns (below, "Callbacks") |
+| `core/emit/await.ts` | Preserves native await expressions while flushing writes after operand evaluation and scheduling resumed observation recovery |
+| `await.test.ts` | Native immediate-suspension checks, return await, operands/receivers, awaited call arguments and suspended factory ownership |
+| `packages/runtime/src/mutation.ts` | Member target preserving native key conversion, getter/setter receiver and successful-store notification |
+| `packages/runtime/tests/mutation.test.ts` | Descriptor snapshots, cyclic/native data, partial-call recovery and key order |
+| `packages/runtime/tests/mutation-roots.test.ts` | Index membership cleanup on disposal/replacement, retained live aliases, opaque edits, interrupted rebuilds and disposal during reflection |
+| `optimize/methods.ts`, `optimize/method-facts.ts` | Known reads stay plain calls and known edits report their root (`optimize.md`, "Method calls") |
+| `optimize/aliased-results.ts` | A host call whose result holds its argument's values (`Object.values(counters)`) is observed around the use that edits that result (below, "Edits through a call's result") |
+| `optimize/methods.dom.test.ts` | Callback classification and native updates, overrides and order, with optimizations on and off |
+| `tests/cases/handlers.test.ts` | Reference comparisons for handlers, async writes, helper callbacks, accessors, method/prototype replacement and index/property-key conversions whose edits must reach the UI |
+| `packages/runtime/src/recovery-hooks.ts` | Lets write batches and build scopes restore observations and computations after a throw without importing those modules, so a program that has neither does not retain them |
+| `packages/runtime/src/write-batch.ts` | Captures the application and entity, publishes groups of pending writes, and shares recovery scheduling across unfinished batches |
+| `packages/runtime/tests/write-batch.test.ts` | Scheduler independence, nested listeners, native receivers/results, exceptions, disposal and application isolation |
+| `packages/runtime/tests/write-batch-recovery.test.ts` | Commit/callback counts, parent-child overlap, later writes, explicit renders, cross-application order and recovery failures |
+| `packages/runtime/tests/retention.test.ts` | Completed batch, observation and notification payload release, bounded recovery scheduling, and guaranteed recovery of abandoned calls |
+
+Explicit DOM event attributes get their listener name from `core/plan/jsx.ts`.
+`onClick` becomes `click`, and both `onDoubleClick` and `onDblClick` become
+`dblclick`. The spread-prop path resolves the same names in
+`packages/runtime/src/dom-props.ts` because the prop name may only be known at
+runtime. The DOM test dispatches `dblclick` against both spellings and the
+spread form.
+
+The outer listener and pre-await boundary drain newly dirtied batches as well as
+the initial set. A parent commit can deliver props that dirty a child; that child
+settles before the same listener returns. A focused runtime regression and the
+native SVG component update check cover this propagation.
+
+Phase 7 ref writes use this same assignment/mutation pipeline (`refs.md`). A
+mounted ref node is an imperative DOM handle, so mutation reach traversal does not
+inspect its DOM implementation fields. Direct DOM stores do not publish state
+edits, and a ref binding's mutation notifier retains the general path if that
+binding later holds an ordinary object. Rebinding the ref still publishes its
+version. The reference checks that editing ref text/attributes leaves an
+identity-only effect asleep.
+
+Phase 8 sources also reuse these mutation emitters. Their optional payload
+readers are shared by direct call observation, possible-builder observation and
+watched roots. A completed payload edit calls the data runtime's existing
+`notifyResolvedValueMutation` hook before committing the binding's version.
+Unlisted methods retain the general observer; no new method list decides source
+semantics (`sources.md`).
+
+Phase 9 imports reuse the same mutation plans. Imported bindings have no writable
+local version: mutation helpers notify the actual data roots. Local/imported
+targets of one call merge into one observer. Namespace targets supply separate,
+guarded export-value reads, preserving native identity without reflecting over
+uninitialized cyclic exports (`linking.md`). A call to a `@auwla/*` export
+(`mount('root', App)`) never edits the values it receives, so it adds no
+imported observer. Before 2026-10-28 every application entry emitted an empty
+notifier and an observer around `mount`.
+
+Each contiguous group of batches from the same application enters one kernel
+commit. First-mark order is retained across interleaved applications; the kernel
+orders parents before children within a group. A weak per-application entity
+index connects batches to the kernel's generic `onEntityRender` hook. A write is
+acknowledged when its entity starts rendering, including explicit entity and
+descendant renders. A parent marking an already queued child therefore does not
+cause a duplicate update, while a later sibling writing an already rendered child
+still schedules another update. Entity and render callback objects are unchanged.
+
+Unfinished batches share one recovery callback that captures no row. Completed
+batches leave its pending set immediately. Recovery reserves a continuation before
+entering opaque observation or rendering, so a failure cannot strand remaining
+rows or applications. Only the first batch is consumed before observation;
+remaining batches stay recoverable if observation itself throws. Helpers live on
+the batch prototype, while public methods remain bound for use as callbacks.
+
+The native 200-row check renders every row with one kernel commit and one queued
+recovery after a successful listener (previously 200 commits and 201 callbacks).
+The retention check holds that callback without running it and verifies completed
+row data can be collected. Both compiler modes also check a constant callback
+budget during the authored fixture's 100-row edit. These work and liveness checks
+do not establish a timing improvement or resolve the reported VM OOM.
+
+The subsequent same-compiler ABBA runner check shows faster component-row updates
+in both orders, with mixed clearing and inline-row results (`optimize.md`,
+"Implementation order after Phase 6"). The full shared-code audit passes all
+95 runtime tests and 248 compiler unit/native tests; comparison cases retain only
+the existing 100 Phase 7/8 failures (`../status.md`).
+
+Simple assignments and updates call a generated helper **after** the native
+operation succeeds; the helper returns that operation's value. Logical assignment
+uses its native short-circuit condition, so a skipped assignment does not bump a
+version. Destructuring uses private setter targets at the original target's lexical
+scope, while JavaScript still evaluates the pattern, defaults, rest and result.
+Each completed target reports separately: a later throwing getter cannot hide an
+earlier write. Loop targets report each completed assignment.
+
+Const targets use generated accessors: compound updates read and coerce the
+current value, and the setter checks the binding's temporal dead zone before
+calling runtime `rejectConstAssignment`. The runtime throws TypeError, unaffected
+by an authored binding named `TypeError`. This preserves authored write errors
+when a derived const uses writable compiler storage, and avoids bundlers rejecting
+the generated program for a direct assignment to a const. The same write emitter
+supports silent version bumps for direct memo replay; callbacks created there
+keep their normal commit helpers.
+
+Writable memo targets with takeover candidates use the derived feature's store
+accessors instead of a second write wrapper. Native JavaScript still evaluates
+assignments, updates, loops and patterns; each successful target store decides
+whether to mark takeover and notify. Writes during that owner's setup/replay build
+the value without taking over, and taken targets ignore replay stores while sibling
+targets remain active (`state-and-derived.md`).
+
+An event site installs its value through `setListener`
+(`packages/runtime/src/setters.ts`): it removes the previous listener, installs
+nothing for a value that is not a function, and wraps a function in the
+component's write batch. A site whose value never changes is one call with no
+variables; a changing one keeps the installed listener for the next call
+(`core/emit/sites.ts`).
+
+Native listeners preserve their receiver, arguments and return value. Their outer
+return flushes pending writes, even with an immediate test scheduler; nested
+listeners do not flush an intermediate value. Listener depth is shared across
+batches: an event that changes shared state flushes every pending consumer at its
+outer return, including consumers in another application. Per-batch depth still
+controls that batch's direct flush. The cross-application nested-listener runtime
+test verifies neither consumer renders early and both render once on return. Timers and
+promise callbacks use the queued microtask boundary. Setup writes seed values;
+`beginMount` then records render-time invalidations without scheduling unfinished
+sites. `activate` settles remembered changes after every site is ready.
+A batch marked while a commit renders another entity, such as a row component given new props by
+its parent's render, joins that commit (`committing`, `runtime/src/kernel.ts`), whose drain renders
+it in its next pass. Before, the mark waited for the microtask after the parent's task: the rows
+showed the old props for a task, a frame under a frame scheduler, and took a second commit. A mark
+from the entity's own render keeps the pending path (`tests/scheduling.test.ts`). The comparison
+cases run updates synchronously; `SCHEDULER=deferred` runs them in a microtask, as a browser does.
+A component with no state has no batch, and its handler is wrapped by `batchlessListener`, which
+counts as a listener: its writes to other owners (module state another component shows) commit
+as the outermost handler returns, not a microtask later (`tests/scheduling.test.ts`). A function
+handed to other code commits as it returns too (below, "Callbacks").
+Notifications retain the originating application
+and entity identity, so a delayed callback cannot update a replacement instance.
+Error recovery resets the listener depth at the next microtask without adding
+`try`/`catch`/`finally` around authored code.
+
+Direct property assignment/update/delete now bumps the root binding's version.
+Native member targets notify each successful pattern/loop store independently;
+computed keys convert once before the RHS. The mutation emitter starts from the
+authored member's receiver and key and applies rewrites to each child. This keeps
+the target assignable when source readiness wraps the whole property access as a
+read, as with a member ref on a component prop. A mutation never takes over the root
+binding or makes a const assignment illegal. Definite property builders replay
+silently with their inputs. Three comparison cases in `cases/handlers.mutations.test.ts`
+verify derived readers, retained edits and body replay. Opaque receiver/argument
+calls now observe data before and after the native call. Descriptor snapshots
+avoid unused getters and include cycles, symbols, hidden fields, Map/Set, Date
+and binary data. A throwing call is completed at an authored catch boundary or
+the next microtask. Calls retain their native result and receiver.
+
+A name that is not state can still hold state's objects: `const row = rows[0];
+row.label = 'b'`, a row's `item.done = true`, `first().label = 'b'`. Those edits go
+through the same runtime helpers with no version of their own, as an imported
+value's do (`features/handlers/plan.ts`, `aliasBindings`, `planCallRootedEdits`), and
+the alias index finds the state holding the object. A destructured name counts
+the same as a plain one, judged by the declaration or parameter that owns its
+pattern (`patternRoot`). Examples: `task` in an `entries()` row
+`([index, task]) => <li/>`, `{ task }` taken from a row object, and
+`const [first] = rows`. Before 2026-11-11 such edits changed the object and
+nothing showed it (`features/handlers/aliases.test.ts`, both modes). Not
+included: a value the function just allocated and has not passed on
+(`isFreshLocal`), a plain function's parameter (plain or destructured), whose
+caller observes the call, and a handler's own event parameter.
+
+Component roots are watched by object identity through data fields; changed
+objects notify aliases and shallow copies that actually share them. Disposal
+removes those roots. Classification keeps potential source roots reactive, while
+runtime identity decides which versions change. A read is a potential root only
+when its value can become part of the mutated binding: an operand of arithmetic,
+a comparison, `typeof`, template text or a conditional's test produces a new
+primitive, so `const local = value * LIMIT` leaves `LIMIT` constant
+(`features/state/classify.ts`, `mayFlowIntoValue`). Seven mutation comparisons pass.
+
+Finding the roots that share an edited object must not cost the size of all
+mounted data on every write. `runtime/src/mutation.ts` keeps, per root, the set of
+objects it reached when it was last walked. A compiled store adds what it wrote.
+A store that may drop an object marks the set stale, and so do a delete and a
+receiver write. A root that now holds another value is walked again. An opaque
+call or an uncompiled setter forgets the set of each root it touched. So a miss
+is exact. A hit on a stale set walks that root again before notifying, so a
+removed object never notifies its old root.
+
+An edit of a root's own value is a hit even when its set is stale, so only a hit
+on an object the root may have dropped walks it again. A known array method edit
+(`editArray`) records the objects it may add, its arguments, and marks
+the set stale, instead of forgetting it. Dense shared data roots can reuse that
+reach across consecutive structural edits. Component roots release stale index
+memberships after a completed update, as described below.
+Receiver edits record the exact insertion argument interval. Reaches with
+accessors or array holes are forgotten instead: native calls can materialize
+values that their data descriptors did not contain. The next lookup discovers
+those new aliases without invoking unused getters (`optimize.md`, "Method calls").
+
+Component roots are also indexed by the objects they reach. A component can mount
+one per instance, so 10k rows would mean 10k roots. A store looks up only the
+roots holding the edited object, rather than visiting every mounted component:
+update 10k spent 3 s in that loop (1,000 stores × 10k entities). The index may
+keep extras, which the reach check rejects. A new root, or one after an unknown
+edit, is walked before the next lookup.
+
+A root whose binding was reassigned has already marked its own component, so the
+emitted `_update` re-checks that component's roots (`checkMutationRoots`).
+Each indexed root records the buckets it joined. Disposal detaches those
+memberships and clears its cached reach, so long-lived data does not accumulate
+dead root records. Rebuilding a root first detaches its previous graph; an
+interrupted rebuild stays pending for the next lookup. Completed component
+updates also detach changed or stale graphs before their lazy rebuild. Opaque
+edits can forget the reach before that update, and still release its old buckets.
+Reflection that disposes an owner cannot reattach its dead root.
+The 200-cycle mount/dispose regression leaves zero memberships (previously 200),
+and the remaining native checks verify that current aliases still notify.
+Reading every root on every store is not needed. Components with no roots
+register none. Module and factory roots are few, one per shared binding, and are
+still checked on every edit. A typical write (`row.label = x`) costs one index
+lookup and one check per holding root.
+Known limit: uncompiled code that adds an object to watched data outside an
+observed call is not seen until that root is walked again.
+Shared writes also check the identities of already cached native bindings and
+release a reach whose value was replaced. Shared derivation refresh calls the
+same check after replay, since it can replace a value after its input write
+published. These checks read native storage, without walking data or invoking
+unused accessors. Native GC checks cover reassignment without a later mutation;
+compiled checks cover collection after a lazy refresh in both modes.
+
+An opaque call takes one shallow snapshot of each object its reads reach, before
+and after. A read is notified when one of its objects changed or the read now
+gives another value. This answers the same question as a deep snapshot of each
+read, without taking two more.
+An `async` call returns its promise at its first `await`, before the edits after
+it. So `finish` given a native promise reports what changed so far, keeps the
+observation pending, and watches the promise's end on a side chain; each resume
+after an `await` recovers pending observations, and the end is the final check.
+The caller gets the call's own promise back, so an awaiting caller still catches
+its failure. The side chain marks the promise handled: a call its creator keeps
+quiet (a cancelled server action) stays quiet, and a failed async handler nobody
+awaits is not reported as an unhandled rejection. While it awaits, a read that now
+gives another value is not blamed on the call (it cannot rebind its caller's
+variables), nor is an object another edit reported since the last check. Only a
+native `Promise` counts: a `$fetch` resource can have its own `then` and comes back
+unchanged. Cases: "an async call editing an argument after await", "edits between
+two awaits", "a rejected async call" in `tests/cases/handlers.mutations.test.ts`;
+runtime: the two async tests at the end of `packages/runtime/tests/mutation.test.ts`.
+Before this, `async decide(row)` that set `row.status` after an `await` updated the
+row but not a list filtered by status.
+Completed observations immediately clear their read/notification closures,
+values, reach sets and snapshots, including when a caller retains the completed
+handle. Successful calls do not leave those payloads alive until recovery runs.
+Mutation recovery queues once per application turn, using that application's
+runtime. An abandoned call stays strongly reachable until its first recovery;
+after that it uses a weak reference while a native awaiting caller retains its
+own handle. Notification-wave recovery also queues once per turn and does not
+capture completed subscriber sets. The retention tests hold recovery callbacks
+without running them, cross task boundaries, force collection with bounded
+retries, and check weak-reference liveness; they do not infer leaks from timings
+or a heap-size threshold.
+The notification-wave fixture creates its payload in a separate task, keeping
+possible dead temporaries off its awaiting test frame. Its collection assertion
+still runs before the held recovery callbacks, so they cannot hide retention.
+Receiver writes through `this`, private fields and `super` now report changes to
+their receiver's roots. Module/factory versions and shared roots notify subscribed
+consumers (`state-and-derived.md`). A shared binding's watched root and its edits
+use one notifier function (`shared-dom.ts`, `_mutated_x`). An edit made through
+that binding (`data[i].label = …`) has already notified it, so `notifyAliases`
+does not walk that root when it has no current reach: after `data = buildData()`
+the first edit no longer reflects over all 10k items. The root is walked when an
+edit through another binding needs it, as any unwalked root is. A component's
+roots name their binding's edit notifier as `direct` (`core/emit/dom.ts`), so the
+same holds for component state: an edit through `data` neither walks `data`'s
+root eagerly nor notifies it twice. Proxy-specific reflection behavior still needs
+coverage.
+
+The snapshot costs the size of the data the reads reach: about 70 ms per call on
+10k rows, even for `items.slice(1)`. With optimizations on, a method the compiler
+knows takes no snapshot: a read is a plain call and an edit goes through `editArray`
+(`optimize.md`, "Method calls"). Only an unknown call pays for one.
+
+Three more calls take none, because observing them could never find a change:
+
+- a call whose receiver is a ref that can only hold a node (`el?.focus()`): the name is
+  declared empty, never written, and only given as `ref={el}` on host elements. A snapshot
+  does not look inside a ref's node anyway. A component's `ref` is an ordinary prop, so it
+  does not count;
+- a method called directly on a `$track` handle with no arguments (`tracked.refresh()`):
+  it is the data package's, and what it changes shows through the handle's tracked reads.
+  `tracked.data.touch()` reaches the payload and is observed;
+- a step of a derived value that can edit nothing and writes none of the values it was
+  suspected of building (`visible = notes.filter((n) => n.title.includes(q))` for `q`). Only
+  the observation goes: the plan keeps the step, so what waits for it still waits, and the
+  flags that would have recorded a change stay false (`MemoGroupPlan.idleBuilders`).
+
+A program with no other unknown call then leaves the snapshot code out of its bundle.
+
+Shared mutation notifications carry the exact written binding key. Hidden-read
+collectors exclude that computation's own outputs, while other shared inputs
+remain subscribed (`state-and-derived.md`). Call wrappers composed at module and
+component scope preserve callback instrumentation through authored copy origins
+(`core.md`).
+
+Before each native `await`, the operand evaluates once and pending write batches
+flush even inside nested listeners. The same value then reaches native await;
+resumption schedules observation recovery for calls whose arguments suspended.
+Observations retain updated baselines across recovery rather than becoming
+permanently closed before the actual call. Abandoned observations use weak
+references after their guaranteed recovery microtask. Shared async owners leave
+their setup scope when suspending, so their caller can continue building.
+
+The Phase 3 gate passes under the agreed view scope. A native regression covers
+Object.setPrototypeOf, Object.defineProperty and Reflect.deleteProperty without
+invoking an unused getter.
+
+Snapshots and alias scans use reflection, so a proxy's reflection traps can run; a browser offers
+no way to tell a proxy apart without asking it. A trap that throws, or a revoked proxy, must not
+stop the app, since only the compiled code asked: one such object is a leaf with no data to
+watch (`reachable`, `snapshot`, `editedBelow`, `storeEdit`, `ownField`). Before this, one revoked
+proxy in watched data made every later handler in the app throw. Cases: `tests/cases/handlers.test.ts`,
+"does not stop the app".
+
+Nested-block storage, shared storage and explicit await boundaries are built.
+
+A `WeakMap` or `WeakSet` cannot be listed, so a snapshot cannot see an edit to one. An
+unknown call that reaches one reports a change, except during a render, where
+`cache.set(key, compute())` only fills a cache and reporting would loop. So
+`labels.set(token, sameValue)` re-runs an effect reading `labels` on the compilers but
+not on the reference, which counts real edits by wrapping the native methods. Cases:
+`tests/cases/state-and-derived.test.ts`, "a weak collection".
+
+### Callbacks
+
+A function that writes state and is handed to other code (a subscription, a timer, a listener
+added with `addEventListener`) commits as it returns, as an event handler does
+(`features/handlers/callbacks.ts`). Before, its writes waited for the recovery microtask, so
+`emit()` followed by a read of the page showed the old value (`tests/r20-cleanup.test.ts`). A
+function qualifies when a planned write or edit is in its own body, or it calls by name a
+function that qualifies, and it escapes (`core/resolve/escapes.ts`). Not a component, not a
+function holding its own state (`emitShared` builds its body and rewrites its returns, and its
+copies map back to the authored returns, so the final copy would take that rewrite back), not an
+element's `on*` handler (`setListener` wraps those) and not a generator. A function only ever
+called directly belongs to its caller's stretch.
+
+It leaves where it ends. A `return` inside a `try` or `catch` with a `finally` ends after that
+`finally`, which may still write (`try { count = 1; return; } finally { count = 2; }` showed `1`):
+the `return` sets `_returning`, and the outermost such `finally` leaves at its end. A `return` in a
+`finally` replaces the first and leaves itself. An async function ends its synchronous stretch at
+its first `await` (or `for await`), or at its return when it has none (`async () => { count = 1; }`
+waited for the microtask); after an `await` it runs from a microtask, which the recovery microtask
+commits. Such a function leaves through one flag (`leaveCallback(value, _open && !(_open = false))`),
+so it leaves exactly once however it ends. Found by a review on 2026-11-10.
+
+The body is instrumented rather than wrapped: `enterCallback()` first, `leaveCallback(value)` at
+each return and at the end, so the function keeps its identity (`removeEventListener(receive)`
+still finds it), name, length and hoisting. The replacements are registered on the authored
+nodes before components are composed and hold the authored body, so `copy` applies the other
+features' replacements inside them. The new body is built on the body's existing replacement when
+there is one: source readiness declares per-call records at the top of a body that builds a value
+from a source (`sourceReadinessStorage`), and before 2026-11-12 the instrumented body dropped them,
+so the function used them undeclared (`features/handlers/callbacks.test.ts`; found lowering `$routed`,
+`routes.md`). In the runtime the count is the listener count. The
+outermost return does not commit inside a component's setup, render or effect (`isBuilding()`): a
+callback run there (`items.forEach((item) => total += item)`) leaves its writes to that commit.
+A listener that belongs to no batch schedules the recovery microtask on entry, which resets the
+count if it throws (`enterListener`, `runtime/src/write-batch.ts`). Tests:
+`tests/scheduling.test.ts` (a subscription, a listener added and removed by hand, `finally` blocks
+nested, returning again or completing normally, a `return` in `catch`, async callbacks with and
+without `await`, an async expression body, `for await`, and a callback that throws).
+
+## Rules
+
+- A later callback's actual binding reassignment ends that binding's derivation;
+  registering the callback does not. The rule is uniform for known and unknown
+  callers, with no callback API name list (`state-and-derived.md`, "Callbacks").
+
+- **Any function that writes a reactive binding is a handler**: an event callback,
+  an effect body, a callback ref, a helper called from them, a `setTimeout`
+  callback. `capturesOf(fn)` lists the outer bindings it reassigns. Mutation sites
+  come from `core/resolve/`.
+- **Any expression is a valid handler**: an arrow, a function name, a member
+  (`onClick={actions.go}`) or a call result (`onClick={make()}`, evaluated at
+  render). The old compiler rejected the last two.
+- **Every method call on state is a possible mutation**, so the state's readers
+  update after it. `optimize/methods.ts` _(planned)_ may say a call does not
+  mutate (`items.map`, `items.slice`), which skips that update. A method not on
+  that list keeps the general path. It is never rejected.
+- Passing state to a function the compiler cannot see is also a possible mutation.
+- **The UI shows what the console would show.** Writes in one synchronous stretch
+  are batched. The UI updates when that stretch ends:
+  - when the handler returns;
+  - before each `await`, because the handler pauses there;
+  - at the end of each `.then`, `setTimeout` or listener callback.
+
+  The user: "it needs to follow how it will appear in the console".
+
+  ```js
+  async function run() {
+    step = 'uploading';
+    await upload();      // UI: uploading
+    step = 'processing';
+    await process();     // UI: processing  (the old compiler skips this one)
+    step = 'done';       // UI: done
+  }
+  ```
+- Each `writes` edge gets a reason id. A site updates only for reasons on its paths.
+  This is an optimization (`optimize/reason-routing.ts` _(planned)_); without it the
+  general path updates every reader of the binding.
+- **An edit through a getter.** `const store = { get list() { return items; } }`, then
+  `store.list.push(2)`. A snapshot of `store` never runs the getter, so it cannot see the edit. The
+  state a root's own getters read is what such a call can reach, so those are watched as well
+  (`stateBehindAccessors`, `features/handlers/plan.ts`), and the known-method fast path, which reports
+  to one root, leaves such a call to the general form. Found by replaying the old tests' programs
+  (`testing.md`).
+- **A row edits module state through its own name.** `let todos = […]` at module level, then
+  `todos.map((todo) => <li onClick={() => { todo.done = !todo.done; }}>…)`. The row's edit reports
+  itself (`_edited_todos(todo.done = …)`), with no runtime helper to find the state that holds the
+  object. In a component, the module state has no version of its own, so the edit reported to the
+  empty notifier meant for imports, and the page never changed. Module state's own notifier
+  (`_mutated_todos`) now comes from the shared owner (`moduleNotifiers` in `core/emit/shared.ts`).
+  Other edits still report through the runtime helper. Found by replaying the old tests' programs.
+
+### Edits are not reads
+
+Reading `lifecycle` to run `lifecycle.push(x)`, or `state` to run `state.count = 1`, finds the
+object to edit; it is not a read of what that object holds. `emitMutations` (`mutations.ts`,
+`untrackRoot`) reads the edited root binding through `untracked(reader)` for a store, a `delete` or
+a known editing call (`editArray(_MD.untracked(_read_lifecycle), "push", …)`). Every other read in
+the target stays tracked (the `index` in `rows[index].done = true`), and so do a call that passes
+state to unknown code and a known reading call (`items.map(row)`). Vue 3 does the same for array
+mutators. Without it, an effect that only writes some state, as the `.auwla` team example's pages
+do through `note()`, depends on it and runs again when anything else writes it (now that effects
+keep the keys they write, `effects.md`). `mutations.test.ts` checks the output and that a click
+elsewhere does not run such an effect; it fails without the change.
+
+**The static inputs follow the same rule** (2026-11-16, `core/resolve/edit-roots.ts`). They counted
+the root of an edit as a read, so `const countAtom = atom(0)`, where `atom` runs
+`values.set(key, 0)`, was built again on every later edit of `values`: a new key holding 0 each
+time, so a Jotai-shaped store never seemed to update. A store with `=`, a `delete`, a known editing
+call with no callback, and `set`/`add`/`delete`/`clear` on a binding declared `const x = new Map()`
+(or `Set`, `WeakMap`, `WeakSet`, the global constructor) are no input. `+=` and `++` were never
+inputs here; a field read, a lookup, a method on what may not be a collection and a call with a
+callback stay reads. `edit-roots.test.ts` checks both lists and the store in a page.
+
+**A derivation follows state it edited behind a guard** (2026-11-16, `runtime/src/computation.ts`,
+`settleEdits`; `features/state/edits.dom.test.ts`). An edit published while a computation runs
+(`publishVersions`) used to count as its own output and leave its dependencies, so
+`if (!seen.includes(name)) seen.push(name); return seen.length` in a helper stopped following
+`seen` in the component that ran it: neither of two components updated, and a Jotai store that
+fills its Map on first use left the component that filled it at 0. Now such an edit stays an input
+when the run read the state before editing it (the guard) and again after. An unguarded edit
+(`seen.push(name); return seen.length`) still leaves, so an initializer runs once, as JavaScript
+runs it; a later run that edits again despite its guard stops following, so two statements cannot
+wake each other forever. A binding a build assigns (`noteOwnOutput`, `s = s || {}`) always leaves.
+
+The runtime's alias index (which root holds an edited object, `runtime/src/mutation.ts`) reads
+every registered root's value on an edit. Those reads ran inside whatever computation was running,
+so an effect pushing to one array came to depend on unrelated roots, such as a page's loading data
+source, and ran again when that data arrived: the team example's People page logged
+`people:shown, people:left, people:shown` on one visit (found by the user, 2026-11-13). The index
+now reads roots untracked (`readRoot`). The JSX+ routes test checks every visit's exact lifecycle;
+it fails without the change.
+
+### Edits through a call's result
+
+`Object.values(counters)` edits nothing it is given, so it stays a plain read. But its result holds
+`counters`' own objects, and `Object.values(counters).forEach((c) => c.n++)` edits them through it:
+nothing there names `counters`, and the page reading `counters.a.n` never changed (found by
+`examples/stress-lab`, "r3 Object.values(...).forEach increments", 2026-11-18). Now, for the host calls
+whose result holds their arguments' values (`Object.values`, `Object.entries`, `Object.fromEntries`,
+`Array.from`, `Array.of`; `returnsArgumentValues`, `optimize/effects.ts`), a use that edits the result
+right where it is used is what the observation wraps (`editedUseOfResult`, `aliased-results.ts`;
+`planMutations`, `plan.ts`): a method called on it whose callback is not known to edit no object, or a
+member of it written or called (`Object.values(x)[0].n = 1`). Any other use still only reads, so row
+reuse over `Array.from(items, row)` is unchanged. The case is `shared: a module function editing
+objects it reached through Object.values notifies readers`.
+
+`for (const c of Object.values(counters)) c.n++` needs none of this: the loop's `c` is an alias
+(above), so its edit reports through the alias index.
+
+### State a package keeps
+
+A value an uncompiled package made can keep its state where no snapshot sees it, in the package's
+closures or private fields. `const store = createStore(() => ({ count: 0 }))` from `zustand/vanilla`
+holds `count` in a closure; `store.setState(…)` changes it and leaves `store` as it was, so the
+observation saw nothing and `{store.getState().count}` never moved (`examples/stress-lab`, the four
+"npm zustand" cases). The old compiler showed it because it re-checked opaque readers every frame.
+
+Now the compiler marks the reads that hold a package's value (`package-values.ts`,
+`holdsPackageValue`): a name imported from an uncompiled package, or one whose initializer starts
+from one (`createStore(…)`, `new Emitter()`, `lib.store`, another such name), followed through
+imports. Their observations pass those reads' indices (`observeMutation(reads, notify, [0])`), and
+the runtime notifies them when the call ends whatever the snapshot says, with the value counted as
+changed so roots elsewhere holding it (an imported store's module) are found as for an edit. Readers
+compare what they read, so the page changes only where the value did. A value of the program's own
+is not marked: compiled code reports its own writes.
+
+Not while a computation runs (`tracking()`): a render or an effect calling `store.getState()` would
+wake every other reader of the store, and two such readers would keep waking each other. So a
+`setState` made synchronously in an effect's body is not seen; one from a handler, a timer, a
+promise callback or a module function is. Cost: after any call on a package's value from a handler,
+its readers evaluate again, and an effect reading it runs again. Cases: `mutations.test.ts`
+("marks the reads holding a package's value"), `runtime/tests/mutation.test.ts`, and stress-lab's
+probe end to end.
+
+### Edits through a literal
+
+A literal that holds a value hands it on as the value itself would be (`core/resolve/writes.ts`,
+`literalHolder`): `save([user.a])`, `save({ first: user.a, rest: [...user.list] })` and
+`[counters.a, counters.b].forEach((c) => c.n++)` are `argument` sites of the call the literal is
+given to or called on, as `save(user.a)` is. A known method that only reads (`[a, b].includes(x)`,
+`callOnlyReads`) is not a site, and neither is a literal kept in a name (`const pair = [user.a]`),
+whose name is an alias. Before 2026-11-18 the `forEach` edit inside a module function changed
+`counters`' objects and nothing showed it; the reference already did (cases `shared: a module
+function editing objects it listed in an array literal notifies readers`, and its for…of
+counterpart in a handler).
+
+A framework call never edits what it is given (`frameworkCall`, `plan.ts`), now for any state,
+not only imported values: a route link's `buildRoutePath(path, { id: props.id })` is not observed.
+
+## Inputs and outputs
+
+- In: `Resolved` (reassignment and mutation sites, captures).
+- Out: `Handler` nodes and `writes` edges; `EventSite`s in the plan.
+
+## Where to add things
+
+- A new way code can change state (a new syntax form): `core/resolve/` mutation
+  sites. Handlers pick it up without changes here.
+
+## Cases to test
+
+In `packages/compiler/tests/cases/handlers.test.ts`.
+The local assignment slice also has nine `tests/cases/handlers.counters.test.ts` comparison
+cases, all passing: independent counters, helper batching, expression results,
+logical assignments, patterns, loop targets, timers, live properties/attributes/
+handler selection, and repeated attributes. Seven direct execution tests cover
+unrelated/no-op writes, typed text, instance isolation, shadows, partial throwing
+patterns, defaults/rest and block scope. Eight runtime batching tests pass.
+Existing `typing into an input` and `an async helper preserves return await` pass
+on the compiler; the full handlers file is not yet a Phase 3 exit pass.
+Callback takeover cases are in `tests/cases/state-and-derived.callbacks.test.ts`; their expected and
+old-compiler results are on `state-and-derived.md`, "Callback verification".
+
+The old compiler fails these:
+
+- `onClick={actions.go}` and `onClick={make()}`: rejected.
+- A write between two `await`s: it shows `uploading` until the end, never
+  `processing`.
+
+These pass today: reassigning module state from a handler; typing into an input.
+
+The reference also asserts an async helper using `return await defer(...)`.
+Readiness guards must preserve its async body rather than move the `await` into a
+synchronous thunk.
+
+Old messages not yet checked against valid code:
+  - "handler assigns X which is neither module state nor a handler local";
+  - "module-state write cannot produce a value" (server builds).

@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import type { InlineConfig, PluginOption } from 'vite';
+import type { FullstackPluginApi } from './fullstack';
+
+async function applicationPlugin(options: PluginOption[]): Promise<FullstackPluginApi | undefined> {
+  for (const option of options) {
+    const plugin = await option;
+    if (Array.isArray(plugin)) {
+      const api = await applicationPlugin(plugin);
+      if (api) return api;
+    } else if (plugin && plugin.name === 'auwla' && 'api' in plugin) {
+      return plugin.api as FullstackPluginApi;
+    }
+  }
+  return undefined;
+}
+
+/** Transfer execution without changing the user's arguments or working directory. */
+async function launchHost(runtime: 'bun' | 'node', runtimeChild = true, script = process.argv[1]!): Promise<void> {
+  const executable = runtime === 'node' && !process.versions.bun ? process.execPath : runtime;
+  await new Promise<void>((done, reject) => {
+    const args = process.argv.slice(2);
+    if (runtimeChild && !args.includes('--runtime-child')) args.push('--runtime-child');
+    const child = spawn(executable, [script, ...args], {
+      stdio: 'inherit', windowsHide: true,
+    });
+    const interrupt = () => { child.kill('SIGINT'); };
+    const terminate = () => { child.kill('SIGTERM'); };
+    const release = () => {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', terminate);
+    };
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', terminate);
+    child.once('error', error => {
+      release();
+      reject(new Error(`auwla: could not launch ${runtime}; install it and make it available on PATH`, { cause: error }));
+    });
+    child.once('exit', (code, signal) => {
+      release();
+      process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 143);
+      done();
+    });
+  });
+}
+
+const USAGE = 'Usage: auwla [dev|build|types|package] [--config path] [--root path] [--port number]';
+
+/** A mistake in the command itself: printed as one line and the usage, not as a crash with a stack. */
+class UsageError extends Error {}
+
+function readArguments() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        config: { type: 'string' }, root: { type: 'string' }, port: { type: 'string' },
+        // Private handoff marker, not an application runtime override.
+        'runtime-child': { type: 'boolean' },
+      },
+    });
+  } catch (error) {
+    // Node's first sentence names the option ("Unknown option '--host'."); its stack tells a user nothing.
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS')) {
+      throw new UsageError(`auwla: ${(error as Error).message.split('. ')[0]!.replace(/\.$/, '')}.\n${USAGE}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * A path spelled as the file system stores it. Windows can hand out a short form of the same folder
+ * (`C:\Users\THEOPH~1\…`, as `%TEMP%` often is, and `npm run` then puts the project's
+ * `node_modules\.bin` on PATH in that form). Vite compares paths as text: run that way, this
+ * command and the Vite it imports were loaded under one spelling and the project's config under
+ * the other, and the dev server answered Vite's own client with the page's HTML, so the page never
+ * ran (found by `create-auwla`'s packed test). Elsewhere it also resolves symbolic links.
+ */
+function canonical(path: string): string {
+  const absolute = resolve(path);
+  // A path that doesn't exist is left for Vite to report, as before.
+  return existsSync(absolute) ? realpathSync.native(absolute) : absolute;
+}
+
+async function main(): Promise<void> {
+  // Node keeps a script's path as it was given, so run by another spelling, this command starts
+  // again from its own: one process more, only then.
+  const script = process.argv[1];
+  if (script !== undefined && existsSync(script) && canonical(script) !== resolve(script)) {
+    process.chdir(canonical(process.cwd()));
+    await launchHost(process.versions.bun ? 'bun' : 'node', false, canonical(script));
+    return;
+  }
+  const { values, positionals } = readArguments();
+  // Before anything reads a path; a Bun handoff inherits the corrected working directory.
+  process.chdir(canonical(process.cwd()));
+  if (values.root !== undefined) values.root = canonical(values.root);
+  if (values.config !== undefined) values.config = canonical(values.config);
+  const command = positionals[0] ?? 'dev';
+  if (!['dev', 'build', 'types', 'package'].includes(command) || positionals.length > 1) {
+    throw new UsageError(USAGE);
+  }
+  if (values.port !== undefined && (!Number.isInteger(Number(values.port)) || Number(values.port) < 0 || Number(values.port) > 65535)) {
+    throw new UsageError('auwla: --port must be an integer between 0 and 65535');
+  }
+  // Read configuration under Node so Worker tooling never has to initialize in Bun.
+  if (process.versions.bun && !values['runtime-child']) {
+    await launchHost('node', false);
+    return;
+  }
+  if (command === 'package') {
+    if (values.port !== undefined) throw new UsageError('auwla: --port is not a package-build option');
+    // A package ships its source; the compiler packages it, as its own command line does.
+    const { packageLibrary } = await import('@auwla/compiler');
+    await packageLibrary({ ...(values.root === undefined ? {} : { root: values.root }), ...(values.config === undefined ? {} : { config: values.config }) });
+    return;
+  }
+  const config: InlineConfig = {
+    configFile: values.config,
+    root: values.root,
+    ...(values.port === undefined ? {} : { server: { port: Number(values.port) } }),
+  };
+  if (command === 'types') {
+    await (await import('./typegen')).generateProjectTypes(config);
+    console.log('Auwla: project types generated');
+    return;
+  }
+  const { createBuilder, createServer, loadConfigFromFile } = await import('vite');
+  if (command === 'build') {
+    await (await createBuilder(config)).buildApp();
+    return;
+  }
+  const loaded = await loadConfigFromFile({ command: 'serve', mode: 'development' }, values.config, values.root);
+  const api = await applicationPlugin(loaded?.config.plugins ?? []);
+  const { nativeServerRuntime } = await import('@auwla/compiler');
+  const host = api?.serverEntry && nativeServerRuntime(api.runtime) === 'bun' ? 'bun' : 'node';
+  const currentHost = process.versions.bun ? 'bun' : 'node';
+  if (host !== currentHost) {
+    if (values['runtime-child']) throw new Error('auwla: configured runtime changed during launch; restart development');
+    await launchHost(host);
+    return;
+  }
+  const server = api?.serverEntry
+    ? await (await import('./dev')).createDevServer(config)
+    : await createServer(config);
+  await ('origin' in server ? Promise.resolve() : server.listen());
+  const origin = 'origin' in server ? server.origin : server.resolvedUrls?.local[0];
+  if (!origin) { await server.close(); throw new Error('auwla: missing development address'); }
+  console.log(`Auwla (${'runtime' in server ? server.runtime : 'browser'}): ${origin}`);
+  let closing = false;
+  const close = async () => {
+    if (closing) return;
+    closing = true;
+    await server.close();
+    process.exit(0);
+  };
+  process.once('SIGINT', close);
+  process.once('SIGTERM', close);
+}
+
+await main().catch((error: unknown) => {
+  // A build that fails keeps its whole report; only a mistake in the command is one line.
+  if (!(error instanceof UsageError)) throw error;
+  console.error(error.message);
+  process.exitCode = 2;
+});

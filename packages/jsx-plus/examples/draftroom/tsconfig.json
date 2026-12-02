@@ -1,0 +1,14 @@
+{
+  "extends": "../checking/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "bun", "@auwla/jsx-plus/types"],
+    "paths": {
+      "#server/*": ["./server/*"],
+      "#server-functions": ["./.auwla/server-functions.d.ts"],
+      "@auwla/compiler/jsx": ["../../../compiler/src/jsx-types.ts"],
+      "@auwla/server": ["../../../server/src/index.ts"]
+    }
+  },
+  "files": ["./main.ts", "./App.auwla", "./server.ts"],
+  "include": ["./canvas/*.ts", "./model/*.ts", "./ui/*.auwla", "./server/*.auwla"]
+}

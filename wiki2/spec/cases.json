@@ -1,0 +1,539 @@
+{
+  "specVersion": "0.1-draft",
+  "revision": 11,
+  "cases": [
+    {
+      "id": "PARSE-011",
+      "level": "parse",
+      "rules": ["G-BOUNDARY", "A-NODES", "A-RANGE"],
+      "source": "<p>\"Retry?\" <button>\"Retry\"</button></p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": {
+          "kind": "element", "range": [0, 40], "name": "p",
+          "children": [
+            { "kind": "expression", "range": [3, 11], "source": "\"Retry?\"" },
+            {
+              "kind": "element", "range": [12, 36], "name": "button",
+              "children": [{ "kind": "expression", "range": [20, 27], "source": "\"Retry\"" }]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "PARSE-012",
+      "level": "parse",
+      "rules": ["G-BOUNDARY", "A-NODES", "A-RANGE"],
+      "source": "<div>\"a\" <>\"x\"</></div>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": {
+          "kind": "element", "range": [0, 23], "name": "div",
+          "children": [
+            { "kind": "expression", "range": [5, 8], "source": "\"a\"" },
+            {
+              "kind": "fragment", "range": [9, 17],
+              "children": [{ "kind": "expression", "range": [11, 14], "source": "\"x\"" }]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "PARSE-013",
+      "level": "parse",
+      "rules": ["G-BOUNDARY", "A-NODES", "A-RANGE"],
+      "source": "<p>\"a\" <p>\"b\"</p></p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": {
+          "kind": "element", "range": [0, 21], "name": "p",
+          "children": [
+            { "kind": "expression", "range": [3, 6], "source": "\"a\"" },
+            {
+              "kind": "element", "range": [7, 17], "name": "p",
+              "children": [{ "kind": "expression", "range": [10, 13], "source": "\"b\"" }]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "PARSE-014",
+      "level": "parse",
+      "rules": ["G-BOUNDARY", "A-NODES", "A-RANGE"],
+      "source": "<p>first second</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": {
+          "kind": "element", "range": [0, 19], "name": "p",
+          "children": [
+            { "kind": "expression", "range": [3, 8], "source": "first" },
+            { "kind": "expression", "range": [9, 15], "source": "second" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "PARSE-015",
+      "level": "parse",
+      "rules": ["G-INTERP", "G-ATTR", "A-RANGE"],
+      "source": "<a href=\"/people/{id}\">\"x\"</a>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": {
+          "kind": "element", "range": [0, 30], "name": "a",
+          "children": [{ "kind": "expression", "range": [23, 26], "source": "\"x\"" }]
+        }
+      }
+    },
+    {
+      "id": "TEXT-005",
+      "level": "behavior",
+      "rules": ["G-BOUNDARY", "G-TEXT"],
+      "source": "export function App() { let count = 0; return <button onClick={() => count++}>\"Count:\" count <b>\"!\"</b> \"done\"</button>; }",
+      "jsxEquivalent": "export function App() { let count = 0; return <button onClick={() => count++}>Count:{count}<b>!</b>done</button>; }",
+      "expected": { "clicks": ["button"], "text": ["Count:0!done", "Count:1!done"] }
+    },
+    {
+      "id": "ERROR-019",
+      "level": "diagnostics",
+      "rules": ["G-BOUNDARY", "D-CODES", "D-RECOVERY"],
+      "source": "<p>count<span>\"x\"</span></p>",
+      "expected": { "code": "JPX1005", "severity": "error", "range": [8, 14] }
+    },
+    {
+      "id": "ERROR-020",
+      "level": "diagnostics",
+      "rules": ["G-INTERP", "D-CODES"],
+      "source": "<input pattern=\"\\d{3}\" />",
+      "expected": { "code": "JPX1014", "severity": "error", "range": [18, 21] }
+    },
+    {
+      "id": "ERROR-021",
+      "level": "diagnostics",
+      "rules": ["G-INTERP", "D-CODES"],
+      "source": "<p>\"x {a b}\"</p>",
+      "expected": { "code": "JPX1014", "severity": "error", "range": [6, 11] }
+    },
+    {
+      "id": "PARSE-010",
+      "level": "parse",
+      "rules": ["G-INTERP", "A-NODES", "A-RANGE"],
+      "source": "<p>\"Count: {count}\"</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": {
+          "kind": "element", "range": [0, 23], "name": "p",
+          "children": [{ "kind": "expression", "range": [3, 19], "source": "\"Count: {count}\"" }]
+        }
+      }
+    },
+    {
+      "id": "ERROR-014",
+      "level": "diagnostics",
+      "rules": ["G-INTERP", "D-CODES"],
+      "source": "<p>\"Count: {count\"</p>",
+      "expected": { "code": "JPX1012", "severity": "error", "range": [11, 12] }
+    },
+    {
+      "id": "ERROR-015",
+      "level": "diagnostics",
+      "rules": ["G-INTERP", "D-CODES"],
+      "source": "<p>\"Count: {}\"</p>",
+      "expected": { "code": "JPX1013", "severity": "error", "range": [11, 12] }
+    },
+    {
+      "id": "TEXT-004",
+      "level": "behavior",
+      "rules": ["G-INTERP", "S-INTERP"],
+      "source": "export function App() { let count = 0; return <button onClick={() => count++}>\"Count: {count}\"</button>; }",
+      "jsxEquivalent": "export function App() { let count = 0; return <button onClick={() => count++}>{`Count: ${count}`}</button>; }",
+      "expected": { "clicks": ["button"], "text": ["Count: 0", "Count: 1"] }
+    },
+    {
+      "id": "ERROR-011",
+      "level": "diagnostics",
+      "rules": ["G-FOR", "D-CODES", "D-RECOVERY"],
+      "source": "<ul>for (const item of items { <li>item</li> }</ul>",
+      "expected": { "code": "JPX1011", "severity": "error", "range": [8, 9] }
+    },
+    {
+      "id": "ERROR-012",
+      "level": "diagnostics",
+      "rules": ["G-ATTR", "D-CODES"],
+      "source": "<input value=>",
+      "expected": { "code": "JPX1009", "severity": "error", "range": [13, 14] }
+    },
+    {
+      "id": "ERROR-013",
+      "level": "diagnostics",
+      "rules": ["G-CORE", "D-CODES"],
+      "source": "<p>\"a\"</p",
+      "expected": { "code": "JPX1001", "severity": "error", "range": [6, 9] }
+    },
+    {
+      "id": "PARSE-009",
+      "level": "parse",
+      "rules": ["G-FOR", "A-RANGE"],
+      "source": "<ul>for (const item of items) { <li>item</li> }</ul>",
+      "expected": {"specVersion":"0.1-draft","root":{"kind":"element","range":[0,52],"name":"ul","children":[{"kind":"for","range":[4,47],"binding":{"kind":"expression","range":[15,19],"source":"item"},"iterable":{"kind":"expression","range":[23,28],"source":"items"},"body":{"kind":"block","range":[30,47],"children":[{"kind":"element","range":[32,45],"name":"li","children":[{"kind":"expression","range":[36,40],"source":"item"}]}]}}]}}
+    },
+    {
+      "id": "ERROR-009",
+      "level": "diagnostics",
+      "rules": ["G-FOR", "D-CODES"],
+      "source": "<ul>for (let item of items) { item }</ul>",
+      "expected": { "code": "JPX1010", "severity": "error", "range": [4, 7] }
+    },
+    {
+      "id": "ERROR-010",
+      "level": "diagnostics",
+      "rules": ["G-FOR", "D-CODES"],
+      "source": "<ul>for (const item of items) item</ul>",
+      "expected": { "code": "JPX1006", "severity": "error", "range": [30, 34] }
+    },
+    {
+      "id": "FOR-001",
+      "level": "behavior",
+      "rules": ["S-FOR", "S-LIST"],
+      "source": "export function App() { const items = [{ id: 1, label: 'A' }, { id: 2, label: 'B' }]; return <main><button onClick={() => items.reverse()}>\"reverse\"</button><ul>for (const item of items) { <li key={item.id} data-id={item.id}>item.label</li> }</ul></main>; }",
+      "jsxEquivalent": "export function App() { const items = [{ id: 1, label: 'A' }, { id: 2, label: 'B' }]; return <main><button onClick={() => items.reverse()}>reverse</button><ul>{Array.from(items, (item) => <li key={item.id} data-id={item.id}>{item.label}</li>)}</ul></main>; }",
+      "expected": { "clicks": ["button"], "text": ["reverseAB", "reverseBA"], "preserveNodes": { "selector": "li", "keyAttribute": "data-id" } }
+    },
+    {
+      "id": "FOR-002",
+      "level": "behavior",
+      "rules": ["S-FOR"],
+      "source": "export function App() { let picked = 0; const ids = new Set([1, 2, 1]); return <main>for (const id of ids) { <button key={id} data-id={id} onClick={() => picked = id}>id</button> }\"picked:\"; picked</main>; }",
+      "jsxEquivalent": "export function App() { let picked = 0; const ids = new Set([1, 2, 1]); return <main>{Array.from(ids, (id) => <button key={id} data-id={id} onClick={() => picked = id}>{id}</button>)}picked:{picked}</main>; }",
+      "expected": { "clicks": ["button[data-id=\"2\"]"], "text": ["12picked:0", "12picked:2"] }
+    },
+    {
+      "id": "PARSE-016",
+      "level": "parse",
+      "rules": ["G-DECLARE", "A-RANGE"],
+      "source": "<ul>for (const t of ts) { const n = t + 1; <li>n</li> }</ul>",
+      "expected": {"specVersion":"0.1-draft","root":{"kind":"element","range":[0,60],"name":"ul","children":[{"kind":"for","range":[4,55],"binding":{"kind":"expression","range":[15,16],"source":"t"},"iterable":{"kind":"expression","range":[20,22],"source":"ts"},"body":{"kind":"block","range":[24,55],"children":[{"kind":"declaration","range":[26,41],"source":"const n = t + 1"},{"kind":"element","range":[43,53],"name":"li","children":[{"kind":"expression","range":[47,48],"source":"n"}]}]}}]}}
+    },
+    {
+      "id": "DECLARE-001",
+      "level": "behavior",
+      "rules": ["S-DECLARE", "S-FOR", "S-LIST"],
+      "source": "export function App() { let items = [{ id: 1, price: 2, qty: 1 }, { id: 2, price: 3, qty: 2 }]; let currency = '$'; return <main><button id=\"more\" onClick={() => items = items.map((item) => item.id === 1 ? { ...item, qty: item.qty + 1 } : item)}>\"more\"</button><button id=\"euro\" onClick={() => currency = '€'}>\"euro\"</button><ul>for (const item of items) { const total = item.price * item.qty; <li key={item.id} data-id={item.id}>\"{currency}{total}\"</li> }</ul></main>; }",
+      "jsxEquivalent": "export function App() { let items = [{ id: 1, price: 2, qty: 1 }, { id: 2, price: 3, qty: 2 }]; let currency = '$'; return <main><button id=\"more\" onClick={() => items = items.map((item) => item.id === 1 ? { ...item, qty: item.qty + 1 } : item)}>more</button><button id=\"euro\" onClick={() => currency = '€'}>euro</button><ul>{Array.from(items, (item) => { const total = item.price * item.qty; return <li key={item.id} data-id={item.id}>{`${currency}${total}`}</li>; })}</ul></main>; }",
+      "expected": { "clicks": ["#more", "#euro"], "text": ["moreeuro$2$6", "moreeuro$4$6", "moreeuro€4€6"], "preserveNodes": { "selector": "li", "keyAttribute": "data-id" } }
+    },
+    {
+      "id": "DECLARE-002",
+      "level": "behavior",
+      "rules": ["S-DECLARE", "S-IF"],
+      "source": "export function App() { let user = null as null | { name: string }; return <main><button id=\"in\" onClick={() => user = { name: 'ann' }}>\"in\"</button><button id=\"rename\" onClick={() => user = { name: 'bo' }}>\"rename\"</button>if (user) { const name = user.name.toUpperCase(); <p>\"Hi {name}\"</p> } else { <p>\"Signed out\"</p> }</main>; }",
+      "jsxEquivalent": "export function App() { let user = null as null | { name: string }; return <main><button id=\"in\" onClick={() => user = { name: 'ann' }}>in</button><button id=\"rename\" onClick={() => user = { name: 'bo' }}>rename</button>{user ? (() => { const name = user.name.toUpperCase(); return <p>{`Hi ${name}`}</p>; })() : <p>Signed out</p>}</main>; }",
+      "expected": { "clicks": ["#in", "#rename"], "text": ["inrenameSigned out", "inrenameHi ANN", "inrenameHi BO"] }
+    },
+    {
+      "id": "ERROR-022",
+      "level": "diagnostics",
+      "rules": ["G-DECLARE", "D-CODES"],
+      "source": "<ul>for (const t of ts) { let n = t; n }</ul>",
+      "expected": { "code": "JPX1015", "severity": "error", "range": [26, 35] }
+    },
+    {
+      "id": "ERROR-023",
+      "level": "diagnostics",
+      "rules": ["G-DECLARE", "D-CODES"],
+      "source": "<p>const n = 1; n</p>",
+      "expected": { "code": "JPX1015", "severity": "error", "range": [3, 14] }
+    },
+    {
+      "id": "ERROR-007",
+      "level": "diagnostics",
+      "rules": ["G-ATTR", "D-CODES"],
+      "source": "<button onClick=handlers.add />",
+      "expected": { "code": "JPX1009", "severity": "error", "range": [16, 28] }
+    },
+    {
+      "id": "ERROR-008",
+      "level": "diagnostics",
+      "rules": ["G-CORE", "D-CODES"],
+      "source": "<p>first, second</p>",
+      "expected": { "code": "JPX1005", "severity": "error", "range": [8, 9] }
+    },
+    {
+      "id": "PARSE-008",
+      "level": "parse",
+      "rules": ["G-ATTR", "A-RANGE"],
+      "source": "<button onClick=addTask />",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 26], "name": "button", "children": [] }
+      }
+    },
+    {
+      "id": "ATTR-002",
+      "level": "behavior",
+      "rules": ["G-ATTR", "S-ATTR"],
+      "source": "export function App() { let count = 0; function add(event: MouseEvent) { if (event.type === 'click') count++; } return <button onClick=add>count</button>; }",
+      "jsxEquivalent": "export function App() { let count = 0; function add(event: MouseEvent) { if (event.type === 'click') count++; } return <button onClick={add}>{count}</button>; }",
+      "expected": { "text": ["0", "1", "2"], "clicks": ["button", "button"] }
+    },
+    {
+      "id": "PARSE-007",
+      "level": "parse",
+      "rules": ["G-ATTR", "A-RANGE"],
+      "source": "<button aria-label=(\"Remove \" + task.title) />",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 46], "name": "button", "children": [] }
+      }
+    },
+    {
+      "id": "ERROR-006",
+      "level": "diagnostics",
+      "rules": ["G-ATTR", "D-CODES"],
+      "source": "<input title=(name />",
+      "expected": { "code": "JPX1008", "severity": "error", "range": [13, 14] }
+    },
+    {
+      "id": "ATTR-001",
+      "level": "behavior",
+      "rules": ["G-ATTR", "S-ATTR"],
+      "source": "export function App() { let count = 0; return <button aria-label=(\"Count \" + count) onClick=(() => count++)>count</button>; }",
+      "jsxEquivalent": "export function App() { let count = 0; return <button aria-label={\"Count \" + count} onClick={() => count++}>{count}</button>; }",
+      "expected": { "text": ["0", "1", "2"], "clicks": ["button", "button"] }
+    },
+    {
+      "id": "PARSE-001",
+      "level": "parse",
+      "rules": ["G-TEXT", "A-RANGE"],
+      "source": "<p>\"Hello\"</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 14], "name": "p", "children": [
+          { "kind": "expression", "range": [3, 10], "source": "\"Hello\"" }
+        ] }
+      }
+    },
+    {
+      "id": "PARSE-002",
+      "level": "parse",
+      "rules": ["G-TEXT", "S-EXPR"],
+      "source": "<p>message</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 14], "name": "p", "children": [
+          { "kind": "expression", "range": [3, 10], "source": "message" }
+        ] }
+      }
+    },
+    {
+      "id": "PARSE-003",
+      "level": "parse",
+      "rules": ["G-BOUNDARY", "A-NODES"],
+      "source": "<div><A /><B /></div>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 21], "name": "div", "children": [
+          { "kind": "element", "range": [5, 10], "name": "A", "children": [] },
+          { "kind": "element", "range": [10, 15], "name": "B", "children": [] }
+        ] }
+      }
+    },
+    {
+      "id": "PARSE-004",
+      "level": "parse",
+      "rules": ["G-SOURCE", "A-RANGE"],
+      "source": "<p>\"😀\"</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 11], "name": "p", "children": [
+          { "kind": "expression", "range": [3, 7], "source": "\"😀\"" }
+        ] }
+      }
+    },
+    {
+      "id": "PARSE-005",
+      "level": "parse",
+      "rules": ["G-IF", "A-NODES"],
+      "source": "<p>if (ok) { \"yes\" } else { \"no\" }</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 38], "name": "p", "children": [
+          {
+            "kind": "if", "range": [3, 34],
+            "test": { "kind": "expression", "range": [7, 9], "source": "ok" },
+            "consequent": { "kind": "block", "range": [11, 20], "children": [
+              { "kind": "expression", "range": [13, 18], "source": "\"yes\"" }
+            ] },
+            "alternate": { "kind": "block", "range": [26, 34], "children": [
+              { "kind": "expression", "range": [28, 32], "source": "\"no\"" }
+            ] }
+          }
+        ] }
+      }
+    },
+    {
+      "id": "PARSE-006",
+      "level": "parse",
+      "rules": ["G-CORE", "S-EXPR"],
+      "source": "<p>count + 1</p>",
+      "expected": {
+        "specVersion": "0.1-draft",
+        "root": { "kind": "element", "range": [0, 16], "name": "p", "children": [
+          { "kind": "expression", "range": [3, 12], "source": "count + 1" }
+        ] }
+      }
+    },
+    {
+      "id": "ERROR-001",
+      "level": "diagnostics",
+      "rules": ["G-ERROR", "D-CODES"],
+      "source": "<p>\"ok\"</div>",
+      "expected": { "code": "JPX1001", "severity": "error", "range": [7, 13] }
+    },
+    {
+      "id": "ERROR-002",
+      "level": "diagnostics",
+      "rules": ["G-ERROR", "D-CODES"],
+      "source": "<p>\"ok\"",
+      "expected": { "code": "JPX1002", "severity": "error", "range": [0, 3] }
+    },
+    {
+      "id": "ERROR-003",
+      "level": "diagnostics",
+      "rules": ["G-ERROR", "D-RECOVERY"],
+      "source": "<p>\"oops",
+      "expected": { "code": "JPX1003", "severity": "error", "range": [3, 4] }
+    },
+    {
+      "id": "ERROR-004",
+      "level": "diagnostics",
+      "rules": ["G-IF", "D-CODES"],
+      "source": "<p>if (ok) \"yes\"</p>",
+      "expected": { "code": "JPX1006", "severity": "error", "range": [11, 16] }
+    },
+    {
+      "id": "HOST-001",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "first\nsecond",
+      "expected": { "expressionKinds": ["Identifier", "Identifier"] }
+    },
+    {
+      "id": "HOST-002",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "getValue()\n[index]",
+      "expected": { "expressionKinds": ["MemberExpression"] }
+    },
+    {
+      "id": "HOST-003",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "value\n+offset",
+      "expected": { "expressionKinds": ["BinaryExpression"] }
+    },
+    {
+      "id": "HOST-004",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "getValue();\n[index]",
+      "expected": { "expressionKinds": ["CallExpression", "ArrayExpression"] }
+    },
+    {
+      "id": "HOST-005",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "<A />.value;",
+      "expected": { "expressionKinds": ["MemberExpression"] }
+    },
+    {
+      "id": "HOST-006",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "value < limit ? 'small' : 'large'",
+      "expected": { "expressionKinds": ["ConditionalExpression"] }
+    },
+    {
+      "id": "HOST-007",
+      "level": "host",
+      "rules": ["G-HOST", "G-BOUNDARY"],
+      "source": "value < /p>/.test(text)",
+      "expected": { "expressionKinds": ["BinaryExpression"] }
+    },
+    {
+      "id": "TEXT-001",
+      "level": "behavior",
+      "rules": ["G-TEXT", "S-TEXT"],
+      "source": "export function App() { return <p>\"Hello\"</p>; }",
+      "jsxEquivalent": "export function App() { return <p>{\"Hello\"}</p>; }",
+      "expected": { "text": ["Hello"] }
+    },
+    {
+      "id": "TEXT-002",
+      "level": "behavior",
+      "rules": ["G-TEXT", "S-TEXT"],
+      "source": "export function App() { return <p>\"&amp;\"; \" \"; \"<b>\"; \" \"; \"a\\nb\"</p>; }",
+      "jsxEquivalent": "export function App() { return <p>{\"&amp;\"}{\" \"}{\"<b>\"}{\" \"}{\"a\\nb\"}</p>; }",
+      "expected": { "text": ["&amp; <b> a\nb"] }
+    },
+    {
+      "id": "TEXT-003",
+      "level": "behavior",
+      "rules": ["S-TEXT", "S-PIPELINE"],
+      "source": "export function App() { return <p>null; false; true; 0</p>; }",
+      "jsxEquivalent": "export function App() { return <p>{null}{false}{true}{0}</p>; }",
+      "expected": { "text": ["0"] }
+    },
+    {
+      "id": "EXPR-001",
+      "level": "behavior",
+      "rules": ["S-EXPR", "S-PIPELINE"],
+      "source": "export function App() { let count = 1; return <main><output>count + 1</output><button onClick={() => count++}>\"add\"</button></main>; }",
+      "jsxEquivalent": "export function App() { let count = 1; return <main><output>{count + 1}</output><button onClick={() => count++}>add</button></main>; }",
+      "expected": { "clicks": ["button", "button"], "text": ["2add", "3add", "4add"] }
+    },
+    {
+      "id": "EXPR-002",
+      "level": "behavior",
+      "rules": ["S-EXPR", "A-NORMALIZE"],
+      "source": "const model = { value: 7, read() { return this.value; } }; export function App() { return <p>model.read()</p>; }",
+      "jsxEquivalent": "const model = { value: 7, read() { return this.value; } }; export function App() { return <p>{model.read()}</p>; }",
+      "expected": { "text": ["7"] }
+    },
+    {
+      "id": "FLOW-001",
+      "level": "behavior",
+      "rules": ["G-IF", "S-IF"],
+      "source": "export function App() { let ready = true; return <section>if (ready) { <p>\"Ready\"</p> } else { <p>\"Waiting\"</p> }<button onClick={() => ready = !ready}>\"toggle\"</button></section>; }",
+      "jsxEquivalent": "export function App() { let ready = true; return <section>{ready ? <p>Ready</p> : <p>Waiting</p>}<button onClick={() => ready = !ready}>toggle</button></section>; }",
+      "expected": { "clicks": ["button", "button"], "text": ["Readytoggle", "Waitingtoggle", "Readytoggle"] }
+    },
+    {
+      "id": "FLOW-002",
+      "level": "behavior",
+      "rules": ["G-IF", "S-IF"],
+      "source": "function fail() { throw new Error('unselected branch'); } export function App() { return <p>if (true) { \"chosen\" } else { fail() }</p>; }",
+      "jsxEquivalent": "function fail() { throw new Error('unselected branch'); } export function App() { return <p>{true ? \"chosen\" : fail()}</p>; }",
+      "expected": { "text": ["chosen"] }
+    },
+    {
+      "id": "LIST-001",
+      "level": "behavior",
+      "rules": ["S-LIST", "S-PIPELINE"],
+      "source": "export function App() { const items = [{ id: 1, label: 'A' }, { id: 2, label: 'B' }]; return <main><button onClick={() => items.reverse()}>\"reverse\"</button><ul>items.map(item => <li key={item.id} data-id={item.id}>item.label</li>)</ul></main>; }",
+      "jsxEquivalent": "export function App() { const items = [{ id: 1, label: 'A' }, { id: 2, label: 'B' }]; return <main><button onClick={() => items.reverse()}>reverse</button><ul>{items.map(item => <li key={item.id} data-id={item.id}>{item.label}</li>)}</ul></main>; }",
+      "expected": { "clicks": ["button"], "text": ["reverseAB", "reverseBA"], "preserveNodes": { "selector": "li", "keyAttribute": "data-id" } }
+    },
+    {
+      "id": "REF-001",
+      "level": "behavior",
+      "rules": ["G-ATTR", "S-REF"],
+      "source": "export let input; export function App() { return <main><input ref={input} /><p>\"ref\"</p></main>; }",
+      "jsxEquivalent": "export let input; export function App() { return <main><input ref={input} /><p>ref</p></main>; }",
+      "expected": { "text": ["ref"], "ref": { "export": "input", "selector": "input" } }
+    }
+  ]
+}

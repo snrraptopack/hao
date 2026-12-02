@@ -1,0 +1,40 @@
+export function Home() {
+  return (
+    <main class="wide hero">
+      <head><title>"Auwla · Reactive web apps with JavaScript"</title></head>
+      <h1>"Build reactive web apps with " <em>"JavaScript."</em></h1>
+      <p>"Write ordinary variables and functions. Auwla compiles them into direct DOM updates and keeps live server data in sync."</p>
+      <a class="button-link" route-to={{ path: '/docs/*', params: { '*': 'getting-started' } }}>
+        "Quickstart" <span aria-hidden="true">"→"</span>
+      </a>
+    </main>
+  );
+}
+
+<style>
+  .hero {
+    padding-block: clamp(3.5rem, 10vw, 9rem);
+  }
+
+  .hero h1 {
+    max-width: 15ch;
+    margin: 0;
+    color: var(--ink);
+    font-size: clamp(3rem, 6.5vw, 6.4rem);
+    font-weight: 800;
+    letter-spacing: -.06em;
+    line-height: 1.01;
+  }
+
+  .hero em {
+    color: var(--accent);
+    font-style: normal;
+  }
+
+  .hero p {
+    max-width: 48ch;
+    margin: 1.4rem 0;
+    color: var(--muted);
+    font-size: clamp(1.05rem, 1.5vw, 1.22rem);
+  }
+</style>

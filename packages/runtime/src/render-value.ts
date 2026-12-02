@@ -1,0 +1,433 @@
+/** Stored JSX carries captured inputs for one compiled DOM binding program. */
+import type { Entity } from './kernel';
+import { joinText, setTextData } from './setters';
+import type { createWriteBatch } from './write-batch';
+import { reconcileList, type RowOperations } from './list-values';
+import { createRetainedListIndex, type RetainedListIndex } from './list-index';
+import { takeVerified } from './list-map';
+import { buildInScope, reserveCreationScope, type CreationScope } from './adoption';
+import { mountPage, type MountedPage } from './content-region';
+import { isRenderablePage } from './page-content';
+
+export interface RenderOwner {
+  readonly id: string;
+  readonly entity: Entity | undefined;
+  readonly batch: ReturnType<typeof createWriteBatch> | null;
+  readonly namespace?: 'html' | 'svg';
+}
+export interface RenderEntry {
+  readonly nodes: readonly Node[];
+  update(values: readonly unknown[]): void;
+  dispose(): void;
+}
+export interface RenderProgram {
+  mount(values: readonly unknown[], owner: RenderOwner): RenderEntry;
+}
+interface CapturedRender {
+  readonly program: RenderProgram;
+  readonly values: readonly unknown[];
+  /** The root element's `key`; undefined when it has none. */
+  readonly key: unknown;
+}
+
+// Metadata stays outside the authored value. Looking it up must not invoke a
+// getter or proxy trap on an ordinary object passed to a child slot.
+const captures = new WeakMap<object, CapturedRender>();
+const presentations = new WeakMap<object, { readonly shown: unknown; readonly retain: boolean }>();
+
+/**
+ * A pending/error policy is presentation, not a new committed value for this slot. The policy
+ * runs now, in the site that asked for it, as a render value's inputs do: what it reads (an
+ * inline `pending={() => <i>{label}</i>}` reading the component's state) is that site's input,
+ * so a write shows the policy again. Run later, by the slot, its reads would reach no computation.
+ */
+export function createPresentationValue(show: () => unknown, retain = false): object {
+  const value = {};
+
+  presentations.set(value, { shown: show(), retain });
+
+  return value;
+}
+
+/** Creating JSX evaluates its inputs now; DOM is owned independently by each slot. */
+export function createRenderValue(program: RenderProgram, values: readonly unknown[], key?: unknown): object {
+  const value = {};
+  captures.set(value, { program, values, key });
+  return value;
+}
+
+/** Select the key from captures that have already evaluated in source order. */
+export function createKeyedRenderValue(program: RenderProgram, values: readonly unknown[], keyIndex: number): object {
+  return createRenderValue(program, values, values[keyIndex]);
+}
+
+function capturedOf(value: unknown): CapturedRender | undefined {
+  return value !== null && typeof value === 'object' ? captures.get(value) : undefined;
+}
+
+export function renderNamespace(parent: Node, namespace: 'html' | 'svg' = 'html'): 'html' | 'svg' {
+  // A detached fragment has no element from which to infer its namespace.
+  if (parent.nodeType !== 1) {
+    return namespace;
+  }
+
+  const element = parent as Element;
+  const isSvg = element.namespaceURI === 'http://www.w3.org/2000/svg';
+  return isSvg && element.localName !== 'foreignObject' ? 'svg' : 'html';
+}
+
+export interface ValueSlot {
+  write(value: unknown): void;
+  first(): Node;
+  moveBefore(reference: Node): void;
+  dispose(): void;
+  remove(): void;
+}
+
+/**
+ * What a compiled text site holds after disposal when it never needed a slot.
+ * Sites create their slot on the first value other than a primitive; a write
+ * after disposal is then ignored, as a disposed slot ignores it.
+ */
+export const disposedValueSlot: ValueSlot = Object.freeze({
+  write() {},
+  first(): Node {
+    throw new Error('[auwla] a disposed value slot has no nodes');
+  },
+  moveBefore() {},
+  dispose() {},
+  remove() {},
+});
+
+/** Dispose a site's slot, if it made one; the result is what the site holds from now on. */
+export function disposeSlot(slot: ValueSlot | null): ValueSlot {
+  slot?.dispose();
+  return disposedValueSlot;
+}
+
+/**
+ * Adjacent children sharing one text node (`compiler/src/optimize/text-fusion.ts`).
+ * While every part is text they are one string. The first part that is an object
+ * expands the node into one value slot per part, for good: returned as `fused`.
+ */
+export function fuseText(
+  fused: readonly ValueSlot[] | null,
+  text: Text,
+  parts: readonly unknown[],
+  owner: RenderOwner,
+): readonly ValueSlot[] | null {
+  if (fused === null) {
+    if (!parts.some((part) => part !== null && typeof part === 'object')) {
+      setTextData(text, joinText(parts));
+      return null;
+    }
+    fused = expandFused(text, parts.length, owner);
+  }
+  fused.forEach((slot, index) => slot.write(parts[index]));
+  return fused;
+}
+
+function expandFused(text: Text, count: number, owner: RenderOwner): readonly ValueSlot[] {
+  const parent = text.parentNode!;
+  const after = text.nextSibling;
+  text.data = '';
+
+  const slots = [createIndexedValueSlot(text, owner)];
+  for (let index = 1; index < count; index++) {
+    const anchor = text.ownerDocument.createTextNode('');
+    parent.insertBefore(anchor, after);
+    slots.push(createIndexedValueSlot(anchor, owner));
+  }
+  return slots;
+}
+
+const noSlots: readonly ValueSlot[] = Object.freeze([]);
+
+/** Dispose an expanded site; it writes nothing from now on. */
+export function disposeFused(fused: readonly ValueSlot[] | null): readonly ValueSlot[] {
+  fused?.forEach((slot) => slot.dispose());
+  return noSlots;
+}
+
+/** One row of a list: its identity and the slot that renders it. */
+interface Row {
+  readonly identity: string;
+  readonly slot: ValueSlot;
+  readonly text: Text;
+}
+
+/**
+ * A row keeps its DOM while its identity stays: the element's `key` when it has
+ * one, its position otherwise, as the reference matches children
+ * (`wiki/compiler/conditionals-and-lists.md`, "Lists").
+ */
+function rowIdentity(item: unknown, index: number): string {
+  const captured = capturedOf(item);
+  const key = captured?.key;
+  if (key === undefined || key === null) return `#${index}`;
+  // Converting an object key may run its `toString`, so it runs every time.
+  if (typeof key === 'object' || typeof key === 'function') return `key=${String(key)}`;
+  // A value's primitive key never changes: build its identity once, which a
+  // reused row value (`list-map.ts`) then keeps across updates.
+  let identity = keyIdentities.get(captured!);
+  if (identity === undefined) keyIdentities.set(captured!, identity = `key=${String(key)}`);
+  return identity;
+}
+const keyIdentities = new WeakMap<CapturedRender, string>();
+
+/**
+ * Shows any child value at `text`, its end anchor: text, one stored JSX value,
+ * or an array as a list of rows. Content other than text sits between an
+ * opening comment and `text`, so the whole range can be moved or removed.
+ */
+export function createValueSlot(text: Text, owner: RenderOwner): ValueSlot {
+  return createSlot(text, owner, false);
+}
+
+/** Same child semantics, with a retained private index for array rows. */
+export function createIndexedValueSlot(text: Text, owner: RenderOwner): ValueSlot {
+  return createSlot(text, owner, true);
+}
+
+/**
+ * The compiler's child site that the syntax does not prove primitive. Until a
+ * value is an object (stored JSX, an array) it is text, written here exactly as
+ * a new slot writes such a value, and the result is null. Otherwise the result
+ * is the site's slot, created by the first object and kept, for the caller to
+ * write: `(slot = childSlot(slot, …))?.write(value)` stores a new slot before
+ * its first write can throw, so disposal still reaches it. A disposed site
+ * holds `disposedValueSlot`, which ignores writes.
+ */
+export function childSlot(
+  slot: ValueSlot | null,
+  text: Text,
+  value: unknown,
+  owner: RenderOwner,
+  indexed: boolean,
+): ValueSlot | null {
+  // The site's number is taken at its first write, which every render makes at mount, so the
+  // slot an object makes later still numbers its content where the browser does (`adoption.ts`).
+  if (slot === null && !siteScopes.has(text)) siteScopes.set(text, reserveCreationScope());
+  if (slot === null && (value === null || typeof value !== 'object')) {
+    setTextData(text, value);
+    return null;
+  }
+  return slot ?? createSlot(text, owner, indexed, siteScopes.get(text));
+}
+const siteScopes = new WeakMap<Text, CreationScope | undefined>();
+
+function createSlot(text: Text, owner: RenderOwner, indexed: boolean, scope = reserveCreationScope()): ValueSlot {
+  /** Rows made so far: each row's slot is numbered under this one by the order it was made. */
+  let rowsMade = 0;
+  let currentProgram: RenderProgram | null = null;
+  let currentKey: unknown;
+  /** The stored JSX value last written through `writeProgram`. */
+  let currentValue: unknown;
+  let entry: RenderEntry | null = null;
+  let rows: Row[] | null = null;
+  let rowIndex: RetainedListIndex<Row> | null = null;
+  let rowOperations: RowOperations<Row> | null = null;
+  let openingAnchor: Comment | null = null;
+  /** Server page content shown here (`content-region.ts`, `mountPage`). */
+  let page: MountedPage | null = null;
+  let disposed = false;
+  let hasReadyValue = false;
+  let lastReadyValue: unknown;
+
+  function clear(): void {
+    rowIndex?.clear();
+    rowIndex = null;
+    rowOperations = null;
+    entry?.dispose();
+    entry = null;
+    page?.dispose();
+    page = null;
+    currentProgram = null;
+    currentKey = undefined;
+    currentValue = undefined;
+    if (rows !== null) {
+      for (const row of rows) row.slot.dispose();
+      rows = null;
+    }
+
+    if (openingAnchor === null) {
+      return;
+    }
+
+    // Nested regions may replace their roots. Remove the live range between
+    // anchors rather than relying on the nodes returned by the original mount.
+    let node = openingAnchor.nextSibling;
+    while (node !== null && node !== text) {
+      const next = node.nextSibling;
+      node.parentNode!.removeChild(node);
+      node = next;
+    }
+
+    openingAnchor.remove();
+    openingAnchor = null;
+  }
+
+  function open(label: string): void {
+    setTextData(text, '');
+    openingAnchor = text.ownerDocument.createComment(label);
+    text.parentNode!.insertBefore(openingAnchor, text);
+  }
+
+  function writeProgram(captured: CapturedRender): void {
+    // Re-evaluating one JSX expression changes its captures, not its DOM
+    // identity. Each consuming slot still owns a separate mounted entry. A
+    // changed key is a new identity, so it mounts again.
+    if (currentProgram === captured.program && Object.is(currentKey, captured.key) && entry !== null) {
+      entry.update(captured.values);
+      return;
+    }
+
+    clear();
+    open('aw:value');
+    const parent = text.parentNode!;
+    const namespace = renderNamespace(parent, owner.namespace);
+    entry = buildInScope(scope, 'v', () => captured.program.mount(captured.values, { ...owner, namespace }));
+    currentProgram = captured.program;
+    currentKey = captured.key;
+
+    for (const node of entry.nodes) {
+      parent.insertBefore(node, text);
+    }
+  }
+
+  function writeList(items: readonly unknown[]): void {
+    if (rows === null) {
+      clear();
+      open('aw:list');
+      rows = [];
+    }
+
+    // These operations belong to the list instance, not each update. In
+    // particular, a retained list does not allocate two new row closures per
+    // reconciliation, and moving the range does not leave a captured parent.
+    rowOperations ??= {
+      identity: rowIdentity,
+      create(identity) {
+        const anchor = text.ownerDocument.createTextNode('');
+        text.parentNode!.insertBefore(anchor, text);
+        const rowScope = scope === undefined ? undefined : { creations: scope.creations, id: `${scope.id}r${rowsMade++}` };
+        return { identity, slot: createSlot(anchor, owner, indexed, rowScope), text: anchor };
+      },
+      remove(row) {
+        row.slot.remove();
+      },
+    };
+    if (indexed) {
+      rowIndex ??= createRetainedListIndex<Row>();
+    }
+    const next = rowIndex === null
+      ? reconcileList(rows, items, rowOperations)
+      : rowIndex.reconcile(rows, items, rowOperations);
+
+    // Place rows from the end, moving only a row not already before the next.
+    let reference: Node = text;
+    for (let index = next.rows.length - 1; index >= 0; index--) {
+      const row = next.rows[index]!;
+      if (row.text.nextSibling !== reference) row.slot.moveBefore(reference);
+      reference = row.slot.first();
+    }
+
+    rows = next.rows;
+    rows.forEach((row, index) => row.slot.write(next.values[index]));
+  }
+
+  /**
+   * A server page (`page(...)` returned by a server function): its HTML, bound by its program.
+   * The same bound page, or its next generation, updates in place; a replacement still streaming
+   * its first generation waits behind the current one.
+   */
+  function writePage(value: Parameters<MountedPage['update']>[0]): void {
+    if (page !== null && page.accepts(value)) {
+      page.update(value);
+      return;
+    }
+    if (page !== null && page.holds(value)) return;
+    clear();
+    open('aw:page');
+    page = buildInScope(scope, 'v', () => mountPage(value, scope?.creations));
+    const parent = text.parentNode!;
+    for (const node of page.nodes) parent.insertBefore(node, text);
+  }
+
+  const show = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      writeList(value);
+      return;
+    }
+
+    if (isRenderablePage(value)) {
+      writePage(value);
+      currentValue = undefined;
+      return;
+    }
+
+    const captured = capturedOf(value);
+
+    if (captured === undefined) {
+      clear();
+      setTextData(text, value);
+      currentValue = undefined;
+      return;
+    }
+
+    // A row cache reused this exact value, verified unchanged, with no edit
+    // since (`list-map.ts`): updating it again would find nothing to do.
+    if (value === currentValue && entry !== null && takeVerified(value as object)) {
+      return;
+    }
+
+    writeProgram(captured);
+    currentValue = value;
+  };
+
+  const slot = {
+    write(value: unknown) {
+      if (disposed) {
+        return;
+      }
+
+      const presentation = value !== null && typeof value === 'object' ? presentations.get(value) : undefined;
+      const next = presentation === undefined ? value
+        : presentation.retain && hasReadyValue ? lastReadyValue
+        : presentation.shown;
+
+      show(next);
+
+      if (presentation === undefined) {
+        lastReadyValue = next;
+        hasReadyValue = true;
+      }
+    },
+    /** The first node of this slot's range. */
+    first(): Node {
+      return openingAnchor ?? text;
+    },
+    /** Move the whole range, in order, before `reference`. */
+    moveBefore(reference: Node): void {
+      const parent = reference.parentNode!;
+      let node: Node | null = slot.first();
+      while (node !== null) {
+        const next: Node | null = node === text ? null : node.nextSibling;
+        parent.insertBefore(node, reference);
+        node = next;
+      }
+    },
+    dispose() {
+      clear();
+      lastReadyValue = undefined;
+      hasReadyValue = false;
+      disposed = true;
+    },
+    /** Dispose, and remove the end anchor too. */
+    remove() {
+      slot.dispose();
+      text.remove();
+    },
+  };
+  return slot;
+}

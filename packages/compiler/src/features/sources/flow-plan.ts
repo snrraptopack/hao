@@ -1,0 +1,593 @@
+/** Readiness follows authored control flow, using the shared dependency queries. */
+import { walk, type Expression, type Node, type Statement, type VariableDeclarator } from 'yuku';
+import { is } from 'yuku/utils';
+import { findAll } from '../../core/syntax';
+import type { SemanticGraph } from '../../core/graph';
+import { dataExport } from '../../core/graph/data-calls';
+import type { InputQueries } from '../../core/graph/inputs';
+import type { SourceBranchInputs, SourceBuilderPlan, SourceFlowPlan, SourceInputPlan } from '../../core/plan/model';
+import type { BindingNode } from '../../core/graph';
+import { intrinsicTag, unwrap } from '../../core/plan/jsx';
+import { isParameter, runnerOf, type Module, type ResolvedModule } from '../../core/resolve';
+import { functionValue } from '../../core/resolve/functions';
+import { dataApi, SourceQueries } from './classify';
+import { sourceReach, type SourceReach } from './reach';
+
+const EMPTY_INPUTS: SourceInputPlan = { reads: [], branches: [] };
+
+export function hasSourceFlow(graph: SemanticGraph): boolean {
+  return graph.resolved.modules.some(({ module }) => module.imports.some((imported) => {
+    return !imported.typeOnly && imported.specifier.startsWith('@auwla/data');
+  }));
+}
+
+/** Whether the module calls `$fetch`, `$read` or `$track`. */
+function usesDataApi(module: Module): boolean {
+  return findAll(module.program, 'CallExpression').some((call) => dataApi(module, call.callee) !== null);
+}
+
+function holdsMarkup(module: Module): boolean {
+  return findAll(module.program, ['JSXElement', 'JSXFragment']).length > 0;
+}
+
+export function planSourceFlow(
+  entry: ResolvedModule,
+  graph: SemanticGraph,
+  queries: InputQueries,
+  components: ReadonlySet<Node>,
+  sources: SourceQueries,
+): SourceFlowPlan | undefined {
+  if (!hasSourceFlow(graph)) {
+    return undefined;
+  }
+
+  const module = entry.module;
+  // Backend code (`serverOnly`) runs once per request or at start, outside any render: no value it
+  // computes waits for a source, unless it uses the data intrinsics itself or holds markup, which a
+  // render (a page function, a component declared there) may show while data loads.
+  if (graph.resolved.serverOnly(module) && !usesDataApi(module) && !holdsMarkup(module)) {
+    return undefined;
+  }
+  const reach = sourceReach(graph, components);
+  if (reach.freeOfSources(module)) {
+    return undefined;
+  }
+
+  const payloadReads: Node[] = [];
+  const memberObjects: Expression[] = [];
+  const presented = new Set<Node>();
+  const guards = new Map<Expression, SourceInputPlan>();
+  const retained = new Map<Expression, SourceInputPlan>();
+  const patterns = new Map<VariableDeclarator, SourceInputPlan>();
+  const groups = findAll(module.program, 'JSXElement').filter((element) => {
+    return dataExport(module, element.openingElement.name) === 'Group';
+  });
+
+  const calls = findAll(module.program, 'CallExpression').flatMap((call) => {
+    const api = dataApi(module, call.callee);
+
+    return api === '$read' || api === '$fetch' ? [{ call, read: api === '$read' }] : [];
+  });
+
+  const moduleSources: { declaration: VariableDeclarator; call: Expression }[] = [];
+  const suspends = new Map<Extract<Node, { type: 'JSXElement' }>, readonly Node[]>();
+
+  for (const element of findAll(module.program, 'JSXElement')) {
+    const suspended = element.openingElement.attributes.some((attribute) => {
+      return is.JSXAttribute(attribute) && is.JSXIdentifier(attribute.name) && attribute.name.name === 'suspend';
+    });
+
+    if (suspended) {
+      suspends.set(element, suspensionInputs(module, element, queries));
+    }
+  }
+
+  const inputPlan = (root: Node): SourceInputPlan => planInputs(module, root, queries, sources, reach);
+  const elements = new Map<Extract<Node, { type: 'JSXElement' }>, SourceInputPlan>();
+  const builders = new Map<Node, SourceBuilderPlan>();
+  const callbackStatements = new Map<Statement, SourceInputPlan>();
+  const bindingBuilders = new Map<BindingNode, Node[]>();
+
+  for (const binding of graph.bindings.values()) {
+    if (binding.binding.file !== module) {
+      continue;
+    }
+
+    for (const builder of binding.initial?.builders ?? []) {
+      const statement = is.ExportNamedDeclaration(builder.statement) ? builder.statement.declaration : builder.statement;
+
+      // `Math.max(count, items.length)` passes only a member of `items`: it is
+      // observed as a builder, but `items` does not wait for it (`BodyBuilder.waits`).
+      if (statement === null || !builder.waits) {
+        continue;
+      }
+
+      const steps = is.VariableDeclaration(statement) ? statement.declarations : [statement];
+
+      for (const step of steps) {
+        const expression = is.VariableDeclarator(step) ? step.init : step;
+
+        // A step that cannot wait never makes its values wait (`reach.ts`).
+        if (expression === null || containsSuspension(expression) || !reach.waits(module, expression)) {
+          continue;
+        }
+
+        const owner = runnerOf(module, step);
+        const returns = findAll(step, 'ReturnStatement').some((returned) => runnerOf(module, returned) === owner);
+        const inputs = inputPlan(expression);
+
+        if (returns) {
+          continue;
+        }
+
+        const previous = builders.get(step);
+        const targets = [...new Set([...(previous?.targets ?? []), binding])];
+        const definite = new Set(previous?.definite ?? []);
+
+        if (builder.certainty === 'definite') {
+          definite.add(binding);
+        }
+
+        // A declarator definitely builds the binding it declares: once a later
+        // write takes that binding over, the initializer never runs again.
+        const declared = is.VariableDeclarator(step) && is.Identifier(step.id) ? module.bindingOf(step.id) : null;
+        const declaredNode = declared === null ? undefined : graph.bindings.get(declared);
+
+        if (declaredNode !== undefined) {
+          definite.add(declaredNode);
+        }
+
+        builders.set(step, { inputs, targets, definite: [...definite], owner });
+
+        const owned = bindingBuilders.get(binding) ?? [];
+
+        if (!owned.includes(step)) {
+          owned.push(step);
+        }
+
+        bindingBuilders.set(binding, owned);
+      }
+    }
+  }
+  // A guard is the identity when nothing it evaluates can be a handle, a
+  // pending marker or a function that reports waiting (`reach.ts`).
+  const guard = (root: Expression): void => {
+    if (is.Function(unwrap(root)) || is.JSXElement(root) || is.JSXFragment(root) || containsSuspension(root)
+      || !reach.guards(module, root)) {
+      return;
+    }
+
+    const inputs = inputPlan(root);
+
+    guards.set(root, inputs);
+  };
+
+  for (const declaration of findAll(module.program, 'VariableDeclarator')) {
+    if (declaration.init === null || is.Function(unwrap(declaration.init))) {
+      continue;
+    }
+
+    const owner = runnerOf(module, declaration);
+    const source = sources.sourceValue(module, declaration.init);
+
+    if (source !== null && owner === null) {
+      moduleSources.push({ declaration, call: declaration.init });
+    }
+
+    if (source !== null && owner !== null && components.has(owner) && !is.Identifier(unwrap(declaration.init))) {
+      // A retained source compares every input to decide whether its request
+      // changed, so this list is its identity, not only its readiness.
+      retained.set(declaration.init, planInputs(module, declaration.init, queries, sources, null));
+    }
+
+    if (!is.Identifier(declaration.id)) {
+      if (reach.guards(module, declaration.init)) {
+        patterns.set(declaration, inputPlan(declaration.init));
+        guard(declaration.init);
+      }
+
+      continue;
+    }
+
+    // An alias forwards the same handle. Its eventual payload use determines
+    // readiness; assigning it must not prematurely turn it into plain data.
+    if (is.Identifier(unwrap(declaration.init)) && source !== null) {
+      continue;
+    }
+
+    if (owner !== null || source === null) {
+      guard(declaration.init);
+    }
+  }
+
+  for (const returned of findAll(module.program, 'ReturnStatement')) {
+    const owner = runnerOf(module, returned);
+
+    if (owner === null || !is.Function(owner) || components.has(owner) || owner.async || owner.generator) {
+      continue;
+    }
+
+    if (returned.argument !== null && !containsSuspension(returned.argument)) {
+      guard(returned.argument);
+    }
+  }
+
+  for (const fn of findAll(module.program, 'ArrowFunctionExpression')) {
+    if (!is.BlockStatement(fn.body) && !components.has(fn) && !fn.async) {
+      guard(fn.body);
+    }
+  }
+
+  for (const fn of findAll(module.program, ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'])) {
+    if (components.has(fn) || !is.BlockStatement(fn.body)) {
+      continue;
+    }
+
+    for (const statement of fn.body.body) {
+      if (builders.has(statement) || is.VariableDeclaration(statement) || is.ReturnStatement(statement)
+        || is.FunctionDeclaration(statement) || containsSuspension(statement)) {
+        continue;
+      }
+
+      if (findAll(statement, 'ReturnStatement').some((returned) => runnerOf(module, returned) === fn)) {
+        continue;
+      }
+
+      const inputs = inputPlan(statement);
+
+      if (hasInputs(inputs)) {
+        callbackStatements.set(statement as Statement, inputs);
+      }
+    }
+  }
+
+  for (const branch of findAll(module.program, ['IfStatement', 'ConditionalExpression', 'LogicalExpression'])) {
+    const owner = runnerOf(module, branch);
+    const selectsReturn = is.IfStatement(branch) && owner !== null && components.has(owner)
+      && findAll(branch, 'ReturnStatement').some((returned) => runnerOf(module, returned) === owner);
+    const selectsMarkup = !is.IfStatement(branch) && findAll(branch, ['JSXElement', 'JSXFragment']).length > 0;
+
+    if (selectsReturn || selectsMarkup) {
+      guard(is.LogicalExpression(branch) ? branch.left : branch.test);
+    }
+  }
+
+  for (const container of findAll(module.program, 'JSXExpressionContainer')) {
+    const parent = module.parentOf(container);
+
+    if (is.JSXEmptyExpression(container.expression)) {
+      continue;
+    }
+
+    if (is.JSXAttribute(parent) && is.JSXIdentifier(parent.name)
+      && ['pending', 'error', 'suspend'].includes(parent.name.name)) {
+      continue;
+    }
+
+    if (is.JSXAttribute(parent)) {
+      const opening = module.parentOf(parent);
+      const element = opening === null ? null : module.parentOf(opening);
+      const forwarded = is.JSXElement(element) && intrinsicTag(element) === null
+        && !(is.JSXIdentifier(parent.name) && parent.name.name === 'key');
+
+      if (forwarded && is.Identifier(container.expression)) {
+        continue;
+      }
+
+      if (forwarded && is.MemberExpression(container.expression)) {
+        if (reach.guards(module, container.expression)) {
+          guards.set(container.expression, inputPlan(container.expression.object));
+        }
+        continue;
+      }
+    } else if (!is.Function(container.expression) && presents(module, container.expression, reach, groups)) {
+      presented.add(container.expression);
+    }
+
+    guard(container.expression);
+  }
+
+  for (const element of findAll(module.program, 'JSXElement')) {
+    if (groups.includes(element)) {
+      continue;
+    }
+
+    const intrinsic = intrinsicTag(element);
+    const dynamicAttribute = element.openingElement.attributes.some((attribute) => {
+      return is.JSXSpreadAttribute(attribute) || (is.JSXAttribute(attribute)
+        && is.JSXExpressionContainer(attribute.value));
+    });
+
+    // The element's guard also collects waiting reported by its attributes.
+    if ((intrinsic === null || dynamicAttribute) && reach.waits(module, element.openingElement)) {
+      const parts = intrinsic === null ? [inputPlan(element.openingElement.name)] : [];
+
+      for (const attribute of element.openingElement.attributes) {
+        if (is.JSXSpreadAttribute(attribute)) {
+          parts.push(inputPlan(attribute.argument));
+        }
+      }
+
+      elements.set(element, {
+        reads: parts.flatMap((part) => part.reads),
+        branches: parts.flatMap((part) => part.branches),
+      });
+    }
+  }
+
+  for (const reference of module.references) {
+    if (reference.isWrite || reference.inTypePosition || reference.binding === null) {
+      continue;
+    }
+
+    const parent = module.parentOf(reference.node);
+
+    if (is.ExportSpecifier(parent) || is.JSXOpeningElement(parent) || is.JSXClosingElement(parent)
+      || is.JSXMemberExpression(parent) || dataExport(module, reference.node) !== null) {
+      continue;
+    }
+
+    // `readSourceValue` returns any other value unchanged.
+    if (!reach.holds(reference.binding)) {
+      continue;
+    }
+
+    const use = sources.readUse({ reference });
+
+    if (use.handle || forwardsValue(module, reference.node, components, sources)) {
+      continue;
+    }
+
+    payloadReads.push(reference.node);
+  }
+
+  for (const member of findAll(module.program, 'MemberExpression')) {
+    if (!is.Super(member.object) && reach.value(module, member.object)) {
+      memberObjects.push(member.object);
+    }
+  }
+
+  return { payloadReads, memberObjects, presented, guards, patterns, groups, calls, moduleSources, retained, suspends, builders, bindingBuilders, callbackStatements, elements };
+}
+
+function suspensionInputs(module: Module, root: Node, queries: InputQueries): Node[] {
+  const reads: Node[] = [];
+  const seen = new Set<object>();
+  const visited = new Set<Node>();
+
+  const visit = (part: Node): void => {
+    if (visited.has(part)) {
+      return;
+    }
+
+    visited.add(part);
+
+    for (const read of queries.inputsOf(module, part).reads) {
+      const binding = read.binding ?? read.reference.binding;
+
+      if (binding === null || read.reference.file !== module || seen.has(binding)) {
+        continue;
+      }
+
+      const scope = binding.scope.node;
+
+      if (!is.Program(scope) && (root.start < scope.start || root.end > scope.end)) {
+        continue;
+      }
+
+      if (binding.declarations.some((name) => name.start >= root.start && name.end <= root.end)) {
+        continue;
+      }
+
+      seen.add(binding);
+      reads.push(read.reference.node);
+    }
+
+    for (const opening of findAll(part, 'JSXOpeningElement')) {
+      const component = functionValue(module, opening.name);
+
+      if (component?.body != null) {
+        visit(component.body);
+      }
+    }
+  };
+
+  visit(root);
+
+  return reads;
+}
+
+function forwardsValue(module: Module, value: Node, components: ReadonlySet<Node>, sources: SourceQueries): boolean {
+  let parent = module.parentOf(value);
+
+  while (parent !== null && (is.ParenthesizedExpression(parent) || is.TSAsExpression(parent))) {
+    value = parent;
+    parent = module.parentOf(parent);
+  }
+
+  if (is.VariableDeclarator(parent) && parent.init === value) {
+    return !is.Identifier(parent.id) || sources.sourceValue(module, value) !== null;
+  }
+
+  if (is.JSXExpressionContainer(parent) && is.JSXAttribute(module.parentOf(parent))) {
+    const attribute = module.parentOf(parent)!;
+    const opening = module.parentOf(attribute);
+    const element = opening === null ? null : module.parentOf(opening);
+
+    return is.JSXElement(element) && intrinsicTag(element) === null
+      && !(is.JSXAttribute(attribute) && is.JSXIdentifier(attribute.name) && attribute.name.name === 'key')
+      && (is.Identifier(value) || is.MemberExpression(value));
+  }
+
+  if (is.ReturnStatement(parent) && parent.argument === value) {
+    const owner = runnerOf(module, parent);
+
+    return owner !== null && !components.has(owner) && sources.sourceValue(module, value) !== null;
+  }
+
+  return false;
+}
+
+function containsSuspension(root: Node): boolean {
+  let suspends = false;
+
+  walk(root, { enter(node, context) {
+    if (is.Function(node)) {
+      context.skip();
+    } else if (is.AwaitExpression(node) || is.YieldExpression(node)) {
+      suspends = true;
+      context.stop();
+    }
+  } });
+
+  return suspends;
+}
+
+/**
+ * Inputs a guard lists. With `reach`, a value that can never wait is not one;
+ * without it, every read is listed.
+ */
+function planInputs(
+  module: Module,
+  root: Node,
+  queries: InputQueries,
+  sources: SourceQueries,
+  reach: SourceReach | null,
+): SourceInputPlan {
+  const branches: Node[] = [];
+  const views: Node[] = [];
+
+  walk(root, { enter(node, context) {
+    if (is.JSXElement(node) || is.JSXFragment(node)) {
+      views.push(node);
+      context.skip();
+    } else if (is.Function(node)) {
+      context.skip();
+    } else if (is.ConditionalExpression(node) || is.LogicalExpression(node)
+      || is.IfStatement(node) || is.SwitchStatement(node)) {
+      branches.push(node);
+      context.skip();
+    } else if (is.ForStatement(node) || is.ForOfStatement(node) || is.ForInStatement(node)
+      || is.WhileStatement(node) || is.DoWhileStatement(node)) {
+      // Different iterations can choose different paths. A loop waits for all
+      // sources it might consume, instead of selecting one branch in advance.
+      context.skip();
+    }
+  } });
+
+  const excluded = [...branches, ...views];
+  const seen = new Map<object, Set<string>>();
+  const reads: SourceInputPlan['reads'][number][] = [];
+
+  for (const read of queries.inputsOf(module, root).reads) {
+    const { reference } = read;
+    const binding = read.binding ?? reference.binding;
+    const position = reference.node;
+
+    if (binding === null || reference.file !== module) {
+      continue;
+    }
+
+    const scope = binding.scope.node;
+    const inScope = is.Program(scope) || (root.start >= scope.start && root.end <= scope.end);
+    const declaredWithin = binding.declarations.some((node) => node.start >= root.start && node.end <= root.end);
+    const insideExcluded = excluded.some((node) => position.start >= node.start && position.end <= node.end);
+
+    if (!inScope || declaredWithin || insideExcluded || (reach !== null && !reach.reaches(binding))) {
+      continue;
+    }
+
+    const use = sources.readUse(read);
+    // Up to the first key it cannot name: `box[i].name` is a path into `box` only.
+    const known = read.path?.indexOf(null) ?? -1;
+    const path = (known === -1 ? read.path ?? [] : read.path!.slice(0, known)) as readonly string[];
+
+    // Parameter paths can contain a resource even when the parameter itself
+    // is a plain props object, and so can an alias of props or a helper's
+    // parameter given props (`reach.ts`). Data descriptors avoid speculative getters.
+    const needsPath = path.length > 0 && (isParameter(binding) || (reach !== null && reach.contains(binding)));
+    const handed = use.handed === true;
+    const signature = JSON.stringify([!use.payload, handed, needsPath ? path : []]);
+    const uses = seen.get(binding) ?? new Set<string>();
+
+    if (uses.has(signature)) {
+      continue;
+    }
+
+    reads.push({ value: reference.node, status: !use.payload, ...(handed ? { handed } : {}), path: needsPath ? path : [] });
+    uses.add(signature);
+    seen.set(binding, uses);
+  }
+
+  const inputs = (part: Node): SourceInputPlan => planInputs(module, part, queries, sources, reach);
+
+  // A branch without inputs on either side selects nothing; its test stays native.
+  const selections = branches.map((branch): SourceBranchInputs => {
+    if (is.SwitchStatement(branch)) {
+      return {
+        kind: 'switch',
+        test: branch.discriminant,
+        testInputs: inputs(branch.discriminant),
+        cases: branch.cases.map((entry) => ({
+          test: entry.test,
+          testInputs: entry.test === null ? EMPTY_INPUTS : inputs(entry.test),
+          body: inputs(entry),
+          ends: endsCase(entry.consequent),
+        })),
+      };
+    }
+
+    const logical = is.LogicalExpression(branch);
+    const test = logical ? branch.left : (branch as Extract<Node, { type: 'IfStatement' | 'ConditionalExpression' }>).test;
+    const consequent = logical ? branch.right : (branch as Extract<Node, { type: 'IfStatement' | 'ConditionalExpression' }>).consequent;
+    const alternate = logical ? null : (branch as Extract<Node, { type: 'IfStatement' | 'ConditionalExpression' }>).alternate;
+
+    return {
+      kind: 'branch',
+      operator: logical ? branch.operator : '?',
+      test,
+      testInputs: inputs(test),
+      consequent: inputs(consequent),
+      alternate: alternate === null ? EMPTY_INPUTS : inputs(alternate),
+    };
+  });
+
+  return { reads, branches: reach === null ? selections : selections.filter(selects) };
+}
+
+function hasInputs(plan: SourceInputPlan): boolean {
+  return plan.reads.length > 0 || plan.branches.length > 0;
+}
+
+function selects(branch: SourceBranchInputs): boolean {
+  if (branch.kind === 'switch') {
+    return hasInputs(branch.testInputs) || branch.cases.some((entry) => hasInputs(entry.testInputs) || hasInputs(entry.body));
+  }
+
+  return hasInputs(branch.testInputs) || hasInputs(branch.consequent) || hasInputs(branch.alternate);
+}
+
+/**
+ * A JSX child is presented through its boundary when its value may be a
+ * pending marker. Suspended regions and groups keep their presentation.
+ */
+function presents(module: Module, child: Expression, reach: SourceReach, groups: readonly Node[]): boolean {
+  const suspends = findAll(child, 'JSXElement').some((element) => {
+    return groups.includes(element) || element.openingElement.attributes.some((attribute) => {
+      return is.JSXAttribute(attribute) && is.JSXIdentifier(attribute.name) && attribute.name.name === 'suspend';
+    });
+  });
+
+  return suspends || reach.guards(module, child) || reach.waits(module, child);
+}
+
+function endsCase(statements: readonly Node[]): boolean {
+  const last = statements.at(-1);
+
+  if (is.BlockStatement(last)) {
+    return endsCase(last.body);
+  }
+
+  return last !== undefined && (is.BreakStatement(last) || is.ReturnStatement(last)
+    || is.ThrowStatement(last) || is.ContinueStatement(last));
+}

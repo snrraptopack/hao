@@ -1,152 +1,117 @@
 {
-  "name": "auwla",
-  "version": "0.3.37",
-  "description": "A tiny typed DOM runtime with event-driven rerendering and memoized DOM reuse",
+  "name": "auwla-workspace",
   "type": "module",
-  "main": "./dist/auwla.js",
-  "module": "./dist/auwla.js",
-  "types": "./dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/auwla.js"
-    },
-    "./jsx-runtime": {
-      "types": "./dist/jsx-runtime.d.ts",
-      "import": "./dist/jsx-runtime.js"
-    },
-    "./jsx-dev-runtime": {
-      "types": "./dist/jsx-dev-runtime.d.ts",
-      "import": "./dist/jsx-dev-runtime.js"
-    },
-    "./compiler": {
-      "types": "./dist/compiler.d.ts",
-      "import": "./dist/compiler.js"
-    },
-    "./vite": {
-      "types": "./dist/vite.d.ts",
-      "import": "./dist/vite.js"
-    },
-    "./events": {
-      "types": "./dist/events/index.d.ts",
-      "import": "./dist/events/index.js"
-    },
-    "./events/intersect": {
-      "types": "./dist/events/intersect.d.ts",
-      "import": "./dist/events/intersect.js"
-    },
-    "./events/touch": {
-      "types": "./dist/events/touch.d.ts",
-      "import": "./dist/events/touch.js"
-    },
-    "./events/keyboard": {
-      "types": "./dist/events/keyboard.d.ts",
-      "import": "./dist/events/keyboard.js"
-    },
-    "./events/hotkey": {
-      "types": "./dist/events/hotkey.d.ts",
-      "import": "./dist/events/hotkey.js"
-    },
-    "./track": {
-      "types": "./dist/track/index.d.ts",
-      "import": "./dist/track/index.js"
-    },
-    "./router": {
-      "types": "./dist/router/index.d.ts",
-      "import": "./dist/router/index.js"
-    },
-    "./head": {
-      "types": "./dist/head/index.d.ts",
-      "import": "./dist/head/index.js"
-    },
-    "./vite-router": {
-      "types": "./dist/vite-router/index.d.ts",
-      "import": "./dist/vite-router/index.js"
-    },
-    "./vite-router/client": {
-      "types": "./dist/vite-router/client.d.ts"
-    },
-    "./server": {
-      "types": "./dist/server/index.d.ts",
-      "import": "./dist/server/index.js"
-    },
-    "./runtime/ssr": {
-      "types": "./dist/runtime/ssr.d.ts",
-      "import": "./dist/runtime/ssr.js"
-    },
-    "./runtime/app": {
-      "types": "./dist/runtime/app.d.ts",
-      "import": "./dist/runtime/app.js"
-    },
-    "./runtime/islands": {
-      "types": "./dist/runtime/islands.d.ts",
-      "import": "./dist/runtime/islands.js"
-    },
-    "./runtime/static": {
-      "types": "./dist/runtime/static.d.ts",
-      "import": "./dist/runtime/static.js"
-    },
-    "./client": {
-      "types": "./dist/client/rpc.d.ts",
-      "import": "./dist/client/rpc.js"
-    },
-    "./adapters/fetch": {
-      "types": "./dist/adapters/fetch.d.ts",
-      "import": "./dist/adapters/fetch.js"
-    },
-    "./adapters/hono": {
-      "types": "./dist/adapters/hono.d.ts",
-      "import": "./dist/adapters/hono.js"
-    },
-    "./adapters/bun": {
-      "types": "./dist/adapters/bun.d.ts",
-      "import": "./dist/adapters/bun.js"
-    },
-    "./adapters/express": {
-      "types": "./dist/adapters/express.d.ts",
-      "import": "./dist/adapters/express.js"
-    },
-    "./config": {
-      "types": "./dist/config/index.d.ts",
-      "import": "./dist/config/index.js"
-    }
+  "private": false,
+  "engines": {
+    "bun": ">=1.4.3-0",
+    "node": ">=24.11.0"
   },
-  "files": [
-    "dist"
+  "workspaces": [
+    "packages/*",
+    "examples/octopulse",
+    "sync-board",
+    "triaxis",
+    "website"
   ],
-  "keywords": [
-    "ui",
-    "dom",
-    "jsx",
-    "typescript",
-    "lightweight"
-  ],
-  "author": "snrraptopack",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/snrraptopack/auwla.git"
-  },
-  "homepage": "https://github.com/snrraptopack/auwla#readme",
-  "bugs": {
-    "url": "https://github.com/snrraptopack/auwla/issues"
-  },
   "scripts": {
-    "dev": "vite",
-    "build": "vite build && tsc --project tsconfig.lib.json && node -e \"import('node:fs').then(fs => fs.copyFileSync('src/vite-router/client.d.ts', 'dist/vite-router/client.d.ts'))\"",
-    "preview": "vite preview",
-    "prepublishOnly": "bun run build",
-    "test": "vitest run --coverage",
-    "test:watch": "vitest"
+    "test": "bun run test:root && bun run test:adapters && bun run test:data && bun run test:utils && bun run test:router && bun run test:server && bun run test:language-service && bun run test:vite && bun run test:create && bun run test:bench",
+    "build": "bun run --cwd packages/adapters build && bun run --cwd packages/runtime build && bun run --cwd packages/data build && bun run --cwd packages/router build && bun run --cwd packages/server build && bun run --cwd packages/compiler build && bun run --cwd packages/jsx-plus build && bun run --cwd packages/vite build && bun run --cwd packages/utils build && bun run --cwd packages/language-service build && bun run --cwd packages/editor-vscode build && bun run --cwd packages/create-auwla build",
+    "test:root": "bun test --parallel=2 ./tests",
+    "test:adapters": "bun run --cwd packages/adapters test",
+    "test:data": "bun run --cwd packages/data test",
+    "test:utils": "bun run --cwd packages/utils test",
+    "test:router": "bun run --cwd packages/router test",
+    "test:vite": "bun run --cwd packages/vite test",
+    "test:create": "bun run --cwd packages/create-auwla test",
+    "test:packed": "bun run --cwd packages/create-auwla test:packed",
+    "test:server": "bun run --cwd packages/server test",
+    "test:language-service": "bun run --cwd packages/language-service test",
+    "test:bench": "bun run --cwd bench/frameworks test",
+    "lint": "oxlint .",
+    "types": "node packages/vite/dist/cli.js types --config examples/fullstack/vite.config.ts",
+    "typecheck": "bun run types && bun check && bun run typecheck:jsx && bun run typecheck:examples",
+    "typecheck:examples": "node packages/vite/dist/cli.js types --config examples/conduit/vite.config.ts && bun check -p examples/conduit && tsc -p examples/common-ground --runExternalCode --pretty false",
+    "typecheck:jsx": "bun check -p packages/compiler/tsconfig.jsx.json && bun check -p packages/compiler/tsconfig.jsx-workers.json",
+    "dev": "bun run build && bun test --isolate --watch ./tests",
+    "example:dev": "node packages/vite/dist/cli.js dev --config examples/vite.config.ts",
+    "example:common-ground": "node packages/vite/dist/cli.js dev --config examples/common-ground/vite.config.ts",
+    "example:common-ground:build": "node packages/vite/dist/cli.js build --config examples/common-ground/vite.config.ts",
+    "example:common-ground:preview": "vite preview --config examples/common-ground/vite.config.ts",
+    "example:workspace": "AUWLA_EXAMPLE=workspace/main.ts node packages/vite/dist/cli.js dev --config examples/vite.config.ts",
+    "example:tsrx": "AUWLA_EXAMPLE=tsrx-todo/main.ts node packages/vite/dist/cli.js dev --config examples/vite.config.ts",
+    "example:ssr": "node packages/vite/dist/cli.js dev --config examples/ssr-showcase/vite.config.ts",
+    "example:fullstack": "node packages/vite/dist/cli.js dev --config examples/fullstack/vite.config.ts",
+    "example:fullstack:build": "node packages/vite/dist/cli.js build --config examples/fullstack/vite.config.ts",
+    "example:fullstack:start": "bun examples/fullstack/dist/server.js",
+    "example:fullstack:cloudflare": "node packages/vite/dist/cli.js dev --config examples/fullstack/vite.cloudflare.config.ts",
+    "example:fullstack:cloudflare:build": "node packages/vite/dist/cli.js build --config examples/fullstack/vite.cloudflare.config.ts",
+    "example:fullstack:cloudflare:preview": "vite preview --config examples/fullstack/vite.cloudflare.config.ts",
+    "example:fieldnotes": "node packages/vite/dist/cli.js dev --config examples/fieldnotes/vite.config.ts",
+    "example:conduit": "node packages/vite/dist/cli.js dev --config examples/conduit/vite.config.ts",
+    "example:server-pages": "node packages/vite/dist/cli.js dev --config examples/server-pages/vite.config.ts",
+    "example:server-pages:build": "node packages/vite/dist/cli.js build --config examples/server-pages/vite.config.ts",
+    "example:build": "bun run build && node packages/vite/dist/cli.js build --config examples/vite.config.ts",
+    "example:preview": "vite preview --config examples/vite.config.ts",
+    "bench": "bun run bench/dom/build.ts && bun run bench/dom/state-placement-build.ts && bun run bench/dom/update-style-build.ts && bun run bench/dom/bundle.ts bench/dom/state-placement-browser.ts bench/dom/dist/state-placement-browser-bundle.js && bun run bench/dom/state-placement-run.ts",
+    "bench:vm": "bun run bench/vm.ts",
+    "bench:dom:module": "bun run bench/dom/build.ts && bun run bench/dom/bundle.ts bench/dom/browser-entry.ts bench/dom/dist/browser-bundle.js && bun run bench/dom/run.ts",
+    "bench:dom:compare": "bun run bench/dom/compare.ts",
+    "bench:dom:updates": "bun run bench/dom/update-style-build.ts && bun run bench/dom/update-style-run.ts",
+    "bench:effects": "bun run bench/effects/run.ts",
+    "bench:invalidation": "bun run bench/invalidation/run.ts",
+    "bench:ssr": "bun run bench/ssr/run.ts",
+    "bench:ssr:http": "bun run bench/ssr/http.ts",
+    "bench:linker": "bun run bench/linker/run.ts",
+    "bench:package-compilation": "bun run bench/package-compilation/run.ts",
+    "bench:third-party-runtime": "bun run bench/third-party-runtime/run.ts",
+    "bench:router": "bun run --cwd packages/router build && bun run bench/router/run.ts",
+    "bench:navigation": "bun run bench/navigation/run.ts",
+    "bench:lifecycle": "bun run bench/lifecycle/run.ts",
+    "bench:children": "bun run bench/children/run.ts",
+    "bench:components": "bun run bench/components/run.ts",
+    "bench:recursive-tree": "bun run bench/recursive-tree/run.ts",
+    "bench:local-state": "bun run bench/local-state/run.ts",
+    "bench:local-derived": "bun run bench/local-derived/run.ts",
+    "bench:frontends": "bun run bench/frontends/run.mjs",
+    "bench:jsx": "bun run bench/jsx/run.ts",
+    "bench:vite": "bun run --cwd packages/vite bench",
+    "bench:size": "bun run bench/package-size/build.ts && bun run bench/package-size/run.ts",
+    "bench:size:audit": "bun run bench/package-size/audit.ts",
+    "bench:size:capabilities": "bun run bench/package-size/capability-audit.ts",
+    "bench:size:html": "bun run bench/package-size/html-build.ts",
+    "bench:size:ssr": "bun run bench/package-size/ssr-build.ts",
+    "bench:frameworks": "cd bench/frameworks && bun run run",
+    "bench:octane:setup": "bun run bench/octane/setup.ts",
+    "bench:octane": "bun run bench/octane/run.ts",
+    "bench:application": "cd bench/frameworks && bun run run:application",
+    "bench:smoothness": "cd bench/frameworks && bun run run:smoothness",
+    "bench:application:ui": "cd bench/frameworks && bun run ui:application"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
-    "@vitest/coverage-v8": "^4.1.10",
-    "jsdom": "^24.1.3",
-    "playwright": "^1.61.1",
-    "typescript": "^5.9.3",
-    "vite": "^8.1.4",
-    "vitest": "^4.1.10"
+    "@cloudflare/vite-plugin": "^1.63.1",
+    "@happy-dom/global-registrator": "20.11.0",
+    "@jridgewell/trace-mapping": "^0.3.31",
+    "@auwla/compiler": "workspace:*",
+    "@auwla/data": "workspace:*",
+    "@auwla/router": "workspace:*",
+    "@auwla/runtime": "workspace:*",
+    "@auwla/utils": "workspace:*",
+    "@auwla/vite": "workspace:*",
+    "@types/bun": "^1.4.4",
+    "@types/node": "^26.5.1",
+    "esbuild": "^0.28.1",
+    "happy-dom": "^20.11.0",
+    "hono": "^4.13.13",
+    "oxlint": "^1.79.0",
+    "puppeteer-core": "^25.3.0",
+    "rolldown": "^1.2.5",
+    "typescript": "7.1.0-beta",
+    "vite": "^8.3.8",
+    "wrangler": "^4.149.0",
+    "yuku": "0.28.1"
   },
-  "dependencies": {}
+  "dependencies": {
+    "animejs": "^4.5.0",
+    "gsap": "^3.15.0"
+  }
 }

@@ -1,0 +1,575 @@
+/** Initial site values and version-guarded updates, in authored evaluation order. */
+import { b, walk, type Expression, type Node, type Statement } from 'yuku';
+import { is } from 'yuku/utils';
+import { findAll } from '../syntax';
+import type { BindingNode } from '../graph';
+import type { ComponentPlan, Site } from '../plan';
+import type { ConditionalBranch } from '../plan/model';
+import { copy } from './copy';
+import type { Names } from './names';
+import { expression as buildExpression, statement, stringLiteral } from './quote';
+import { emitSelection, type EmitOnce } from '../../features/conditionals/dom';
+import { emitNodes } from './template';
+import { siteValue } from './render-value';
+import { emitRowList, type RowComponents } from './row-list';
+
+export interface SitesEmit {
+  readonly mount: readonly Statement[];
+  readonly update: readonly Statement[];
+  readonly dispose: readonly Statement[];
+}
+export type SitesPlan = Pick<ComponentPlan, 'sites' | 'siteInputs' | 'dynamicSites'>;
+
+export interface SitesContext {
+  names: Names;
+  runtime: string;
+  batch: string | null;
+  entity: string;
+  id: string;
+  document: string;
+  /** Stored JSX already evaluated its inputs at the authored creation site. */
+  values?: string;
+  namespace?: string | Expression;
+  versions: ReadonlyMap<BindingNode, string>;
+  replacements: ReadonlyMap<Node, Node>;
+  ref(index: number): string;
+  /** Deferred setup inside a component's selector program. */
+  once?: EmitOnce;
+  /**
+   * A row of a row list (`row-list.ts`): every update evaluates each site
+   * again, except a handler written as a function literal, created once; it
+   * reads the row's parameters, which the update assigns.
+   */
+  rows?: boolean;
+  /** Leaf component rows compiled at module level (`row-list.ts`). */
+  rowComponents?: RowComponents;
+  /**
+   * A variable already holding `renderOwner(context)`, declared where it is
+   * shared: a row list declares one for all its rows. Without it, the sites
+   * declare their own the first time a value slot needs one.
+   */
+  owner?: string;
+  /** Ownership reconciled alongside a component's early-return selector. */
+  select?(site: Site, value: Expression): Expression;
+  readonly source?: { readonly data: string; readonly policy: Expression };
+  readonly sourceValues?: boolean;
+}
+
+/** The update block the next site with the same inputs joins. */
+interface SiteGroup {
+  readonly key: string;
+  readonly body: Statement[];
+  /** How many trailing `seen = version` statements stay last. */
+  readonly tail: number;
+}
+
+export function emitSites(
+  plan: SitesPlan,
+  context: SitesContext,
+): SitesEmit {
+  const { names, runtime, batch, versions, replacements, entity } = context;
+  // Captured programs and rows evaluate every site on each update.
+  const replays = context.values !== undefined || context.rows === true;
+  const mount: Statement[] = [];
+  const update: Statement[] = [];
+  const dispose: Statement[] = [];
+  let owner = context.owner;
+  let group: SiteGroup | null = null;
+  const slotOwner = (): string => {
+    if (owner === undefined) {
+      owner = names.fresh('_slotOwner');
+      mount.push(statement('const $$owner = $$value;', { owner, value: renderOwner(context) }));
+    }
+    return owner;
+  };
+  // Duplicate attributes still evaluate in source order, but only their last
+  // value reaches the DOM. Discarding earlier expressions would lose effects.
+  const lastSiteByKey = new Map<string, Site>();
+  for (const site of plan.sites) {
+    lastSiteByKey.set(siteKey(site), site);
+  }
+
+  for (const [siteIndex, site] of plan.sites.entries()) {
+    if (site.kind === 'key' && context.values !== undefined) {
+      // Captured keys already ran at creation; row matching consumes the final
+      // root key. A DOM program has no attribute or child to update for them.
+      continue;
+    }
+    const node = context.ref(site.node);
+    if (site.kind === 'ref') {
+      // Refs mount once with the element and leave with that exact branch/row.
+      // A new wrapper on an unrelated render must not remount a callback ref.
+      const cleanup = names.fresh('_releaseRef');
+      const ref = context.values === undefined ? copy(site.expression, replacements)
+        : buildExpression('$$values[$$index]', { values: context.values, index: b.Literal({ value: siteIndex, raw: String(siteIndex) }) });
+      mount.push(statement('const $$cleanup = $$runtime.ownCleanup($$owner, $$runtime.mountRef($$node, $$ref));', {
+        cleanup, runtime, node, ref,
+        owner: context.batch === null ? buildExpression('$$id', { id: context.id })
+          : buildExpression('$$entity?.id ?? $$id', { entity: context.entity, id: context.id }),
+      }));
+      dispose.push(statement('$$cleanup();', { cleanup }));
+      continue;
+    }
+    const value = names.fresh('_value');
+    // The row list exists before the site's `map` call passes it to the runtime.
+    const rowList = site.kind === 'text' && site.listStrategy === 'rows' && site.rows !== undefined
+      ? emitRowList(site.rows, node, context)
+      : null;
+    if (rowList !== null) {
+      mount.push(...rowList.declarations);
+      dispose.push(statement('$$list.dispose();', { list: rowList.list }));
+    }
+    const selection = site.kind === 'conditional'
+      ? emitSelection(site.selection, {
+        names, runtime, replacements, versions, once: context.once,
+        source: context.source === undefined ? undefined : { ...context.source, fallback: site.branches.length },
+      })
+      : null;
+    if (selection !== null) {
+      mount.push(...selection.declarations);
+    }
+
+    let expression: Expression;
+    if (context.values === undefined) {
+      expression = selection?.expression ?? copy(siteValue(site), replacements);
+      if (selection !== null && context.select !== undefined) expression = context.select(site, expression);
+      if (context.source !== undefined && site.kind !== 'event' && site.kind !== 'key') {
+        const readSite = stringLiteral(`${site.expression.start}:${site.expression.end}:${site.kind}`);
+
+        expression = buildExpression('$$runtime.readPreparationScope($$owner, $$site, () => $$value)', {
+          runtime,
+          owner: context.id,
+          site: readSite,
+          value: expression,
+        });
+
+        dispose.push(statement('$$runtime.releasePreparationRead($$owner, $$site);', {
+          runtime,
+          owner: context.id,
+          site: readSite,
+        }));
+      }
+    } else {
+      // A stored JSX program receives captures; mounting it must not evaluate
+      // its authored expressions a second time.
+      expression = buildExpression('$$values[$$index]', {
+        values: context.values,
+        index: b.Literal({ value: siteIndex, raw: String(siteIndex) }),
+      });
+    }
+
+    const routed = rowList !== null && site.kind === 'text' && site.rows!.routes.length > 0;
+    const needsCollector = context.values === undefined && (plan.dynamicSites.has(site.expression) || routed);
+    const computation = needsCollector ? names.fresh('_siteComputation') : null;
+    if (computation !== null) {
+      mount.push(statement('const $$computation = $$runtime.createComputation($$batch.mark, $$entity);', {
+        computation, runtime, batch: batch!, entity,
+      }));
+      mount.push(statement('$$computation.begin();', { computation }));
+      dispose.push(statement('$$computation.dispose();', { computation }));
+    }
+    const used = site.kind !== 'key' && lastSiteByKey.get(siteKey(site)) === site;
+    // Evaluating a row's function literal again would create the same function
+    // over the same row bindings; only its identity, which no authored code
+    // sees, would differ.
+    const rowLiteral = context.rows === true && site.kind === 'event' && isFunctionLiteral(site.expression);
+    const inputs = new Set<string>();
+    const bindings = context.values === undefined ? plan.siteInputs.get(site.expression) ?? [] : [];
+    for (const binding of bindings) {
+      const version = versions.get(binding);
+      if (version !== undefined) {
+        inputs.add(version);
+      }
+    }
+    // Versions that matter only while the value is truthy (`TextSite.whileShown`).
+    const whileShown = new Set<string>();
+    for (const binding of site.kind === 'text' && context.values === undefined ? site.whileShown ?? [] : []) {
+      const version = versions.get(binding);
+      if (version !== undefined && inputs.has(version)) whileShown.add(version);
+    }
+    const updates = !rowLiteral && (inputs.size > 0 || computation !== null || replays);
+    const eventBatch = batch === null ? buildExpression('null') : buildExpression(batch);
+    if (site.kind === 'event' && used && rowLiteral && batch !== null) {
+      mount.push(statement('$$runtime.setRowListener($$node, $$event, $$expression, $$batch);', {
+        runtime, node, event: stringLiteral(site.event), expression, batch: eventBatch,
+      }));
+      continue;
+    }
+    if (site.kind === 'event' && used && !updates) {
+      // Installed once: nothing needs the value or its listener again.
+      mount.push(statement('$$runtime.setListener($$node, $$event, void 0, $$expression, $$batch);', {
+        runtime, node, event: stringLiteral(site.event), expression, batch: eventBatch,
+      }));
+      continue;
+    }
+    const parts = site.kind === 'text' && site.parts !== undefined
+      ? site.parts.map((part) => typeof part === 'string'
+        ? { text: stringLiteral(part), value: null, source: null }
+        : { text: null, value: names.fresh('_part'), source: copy(part, replacements) })
+      : null;
+    const dynamicParts = parts?.filter((part) => part.value !== null) ?? [];
+
+    // Mounting and updating evaluate the same expression. A large one is written once.
+    if (updates && parts === null && rowList === null && selection === null && context.rows !== true
+      && context.values === undefined && worthSharing(expression, site.expression)) {
+      const evaluate = names.fresh('_evaluate');
+      mount.push(statement('const $$evaluate = () => $$expression;', { evaluate, expression }));
+      expression = buildExpression('$$evaluate()', { evaluate });
+    }
+
+    if (parts !== null) {
+      for (const part of dynamicParts) {
+        mount.push(statement('let $$value = $$source;', { value: part.value!, source: part.source! }));
+      }
+    } else {
+      // A row list shows its rows inside `map`; there is no value to keep.
+      mount.push(rowList === null
+        ? statement('let $$value = $$expression;', { value, expression })
+        : statement('$$expression;', { expression }));
+    }
+    if (computation !== null) {
+      mount.push(statement('$$computation.end();', { computation }));
+    }
+    const listener = used && site.kind === 'event' ? names.fresh('_listener') : null;
+    let region: string | null = null;
+    let valueSlot: LazySlot | null = null;
+    // A former value slot ignored writes after disposal, including when an
+    // earlier coercion unmounted this view in the middle of its update. Keep
+    // that lifetime without allocating a slot that can only ever show text.
+    const textActive = site.kind === 'text' && site.guardDisposal === true ? names.fresh('_textActive') : null;
+
+    if (textActive !== null) {
+      mount.push(statement('let $$active = true;', { active: textActive }));
+      dispose.push(statement('$$active = false;', { active: textActive }));
+    }
+
+    // Text until a part is an object, then one slot per part (`fuseText`).
+    const fused = parts !== null && site.kind === 'text' && !site.primitive ? names.fresh('_fused') : null;
+    if (fused !== null) {
+      mount.push(statement('let $$fused = null;', { fused }));
+      dispose.push(statement('$$fused = $$runtime.disposeFused($$fused);', { fused, runtime }));
+    }
+
+    if (site.kind === 'text' && !site.primitive && rowList === null && parts === null) {
+      // Most such sites only ever show text. The slot, which also shows stored
+      // JSX and arrays, is created by the first value that is an object.
+      const slot = names.fresh('_valueSlot');
+      valueSlot = {
+        name: slot,
+        always: context.source !== undefined || context.sourceValues === true,
+        indexed: site.listStrategy === 'retained-index',
+        owner: slotOwner(),
+      };
+      mount.push(statement('let $$slot = null;', { slot }));
+      dispose.push(statement('$$slot = $$runtime.disposeSlot($$slot);', { slot, runtime }));
+    }
+    /** What this write shows: each part's value, by the names holding it now. */
+    const partList = (current: ReadonlyMap<string, string>): Expression => b.ArrayExpression({
+      elements: parts!.map((part) => part.text ?? b.Identifier({ name: current.get(part.value!) ?? part.value! })),
+    });
+    /** `textValue(a) + ": " + textValue(b)`: no array and no loop for every row. */
+    const joinedParts = (current: ReadonlyMap<string, string>): Expression => parts!.map((part): Expression => {
+      return part.text ?? buildExpression('$$runtime.textValue($$part)', {
+        runtime, part: b.Identifier({ name: current.get(part.value!) ?? part.value! }),
+      });
+    }).reduce((left, right) => b.BinaryExpression({ operator: '+', left, right }));
+    // Each write here follows a check that a part changed, or an empty template.
+    const writeParts = (current: ReadonlyMap<string, string>): Statement[] => fused === null
+      ? [statement('$$node.data = $$text;', { node, text: joinedParts(current) })]
+      : [statement('$$fused = $$runtime.fuseText($$fused, $$node, $$parts, $$owner);', {
+        fused, runtime, node, parts: partList(current), owner: slotOwner(),
+      })];
+    const write = (next: string): Statement[] => {
+      const body = writeValue(site, next, node, runtime, eventBatch, listener, valueSlot);
+
+      return textActive === null ? body : [guardedStatements(buildExpression('$$active', { active: textActive }), body)];
+    };
+    const guarded = (body: Statement[]): Statement[] => textActive === null
+      ? body
+      : [guardedStatements(buildExpression('$$active', { active: textActive }), body)];
+
+    if (site.kind === 'conditional') {
+      region = names.fresh('_conditional');
+      const namespace = names.fresh('_branchNamespace');
+      mount.push(statement('const $$namespace = $$runtime.renderNamespace($$slot.parentNode, $$inherited);', {
+        namespace, runtime, slot: node,
+        inherited: context.namespace ?? stringLiteral(site.namespace),
+      }));
+      // A branch has its own namespace, so its slots need their own owner.
+      const branchContext = { ...context, namespace, owner: undefined };
+      const factories = site.branches.map((branch) => emitBranch(branch, value, plan, branchContext));
+      if (context.source !== undefined) {
+        factories.push(emitBranch({ template: null, sites: [] }, value, plan, branchContext));
+      }
+      mount.push(statement('const $$region = $$runtime.createCondRegion($$slot.parentNode, $$id + $$suffix, () => $$value.index, $$branches, $$slot);', {
+        region,
+        runtime,
+        slot: node,
+        id: context.id,
+        suffix: stringLiteral(`:${region}`),
+        value,
+        branches: b.ArrayExpression({ elements: factories }),
+      }));
+      mount.push(statement('$$slot.remove();', { slot: node }));
+      dispose.push(statement('$$region.dispose();', { region }));
+    } else if (listener !== null && site.kind === 'event') {
+      mount.push(statement('let $$listener = $$runtime.setListener($$node, $$event, void 0, $$value, $$batch);', {
+        listener, runtime, node, event: stringLiteral(site.event), value, batch: eventBatch,
+      }));
+    } else if (parts !== null) {
+      mount.push(...guarded(writeParts(new Map())));
+    } else if (used && rowList === null) {
+      mount.push(...write(value));
+    }
+    if (!updates) {
+      if (region !== null) {
+        update.push(statement('$$region.update();', { region }));
+        group = null;
+      }
+      continue;
+    }
+
+    // Consecutive sites with the same inputs share one version check. The first
+    // site's snapshot is the earliest, so a write while a later one mounts still
+    // re-runs the whole group.
+    const groupKey = computation === null && !replays && !routed && inputs.size > 0 && whileShown.size === 0
+      ? [...inputs].sort().join() : null;
+    const open: SiteGroup | null = group;
+    const joined: SiteGroup | null = groupKey !== null && open?.key === groupKey ? open : null;
+    const snapshots: { version: string; seen: string }[] = joined === null
+      ? [...inputs].map((version) => ({ version, seen: names.fresh('_seen') }))
+      : [];
+    for (const { version, seen } of snapshots) {
+      mount.push(statement('let $$seen = $$version;', { seen, version }));
+    }
+    const next = names.fresh('_next');
+    const nextParts = new Map(dynamicParts.map((part) => [part.value!, names.fresh('_nextPart')]));
+    const body: Statement[] = parts !== null
+      ? dynamicParts.map((part) => statement('const $$next = $$source;', { next: nextParts.get(part.value!)!, source: part.source! }))
+      : [rowList === null
+        ? statement('const $$next = $$expression;', { next, expression })
+        : statement('$$expression;', { expression })];
+    if (computation !== null) {
+      // Rows that read state outside their list keep the site's reads across passes: a pass
+      // that skips a row does not read again what that row read (`RowListPlan.moved`).
+      const keeps = rowList !== null && site.kind === 'text' && site.rows!.moved?.outside === true;
+      body.unshift(statement(keeps ? '$$computation.begin(false);' : '$$computation.begin();', { computation }));
+      body.push(statement('$$computation.end();', { computation }));
+    }
+    if (parts !== null) {
+      const test = dynamicParts.map((part) => `${nextParts.get(part.value!)!} !== ${part.value!}`).join(' || ');
+      body.push(guardedStatements(buildExpression(test), [
+        ...guarded(writeParts(nextParts)),
+        ...dynamicParts.map((part) => statement('$$value = $$next;', { value: part.value!, next: nextParts.get(part.value!)! })),
+      ]));
+    } else if (rowList === null) {
+      const writes = used ? write(next) : [];
+      writes.push(statement('$$value = $$next;', { value, next }));
+      // Equality also keeps an unchanged prop from replacing text a user typed.
+      // NaN compares unequal and writes the same thing again, which shows nothing.
+      body.push(guardedStatements(buildExpression(`${next} !== ${value}`), writes));
+    }
+
+    if (joined !== null) {
+      // Inserted before the group's trailing `seen = version`.
+      joined.body.splice(joined.body.length - joined.tail, 0, ...body);
+    } else {
+      const tail = snapshots.map(({ version, seen }) => statement('$$seen = $$version;', { seen, version }));
+      body.push(...tail);
+      // A falsy value skips the versions only a shown value reads. Their snapshots catch up the
+      // next time the body runs, which reads them all afresh.
+      const conditions = snapshots.map(({ version, seen }) => whileShown.has(version)
+        ? `(${value} && ${version} !== ${seen})`
+        : `${version} !== ${seen}`);
+      if (computation !== null) {
+        conditions.push(`${computation}.changed()`);
+      }
+      if (routed) conditions.push(`${rowList.list}.changed()`);
+      if (replays) {
+        update.push(...body);
+      } else {
+        update.push(guardedStatements(buildExpression(conditions.join(' || ')), body));
+      }
+      group = groupKey === null ? null : { key: groupKey, body, tail: tail.length };
+    }
+    if (routed) update.push(statement('$$list.refresh($$computation);', { list: rowList.list, computation: computation! }));
+
+    // The selector's inputs can be unchanged while an active branch's own text
+    // changed. Always reach that branch; its sites apply their own guards.
+    if (region !== null) {
+      update.push(statement('$$region.update();', { region }));
+      group = null;
+    }
+  }
+  return { mount, update, dispose };
+}
+
+/** What nested slots and lists need from the component that owns them. */
+export function renderOwner(context: SitesContext): Expression {
+  const batch = context.batch;
+  return buildExpression('({ id: $$id, batch: $$batch, entity: $$entity, namespace: $$namespace })', {
+    id: context.id,
+    batch: batch ?? buildExpression('null'),
+    entity: batch === null ? buildExpression('void 0') : context.entity,
+    namespace: context.namespace ?? buildExpression('void 0'),
+  });
+}
+
+function isFunctionLiteral(node: Node): boolean {
+  while (is.ParenthesizedExpression(node)) node = node.expression;
+  return is.ArrowFunctionExpression(node) || is.FunctionExpression(node);
+}
+
+/** A text site's value slot, created on the first value that is an object. */
+interface LazySlot {
+  readonly name: string;
+  /** A pending source view is an object from the start: create the slot at once. */
+  readonly always: boolean;
+  /** Retains a private row index (`retained-list-index.ts`). */
+  readonly indexed: boolean;
+  /** The variable holding the slot's `RenderOwner`. */
+  readonly owner: string;
+}
+
+function guardedStatements(test: Expression, body: Statement[]): Statement {
+  return b.IfStatement({
+    test,
+    consequent: b.BlockStatement({ body }),
+    alternate: null,
+  });
+}
+
+function emitBranch(branch: ConditionalBranch, selected: string, plan: SitesPlan, context: SitesContext) {
+  const { names, runtime, document } = context;
+  let body: Statement[];
+  let roots: string[];
+  let update: readonly Statement[];
+  let dispose: readonly Statement[] = [];
+  if (branch.template === null) {
+    const text = names.fresh('_branchText');
+    const fragment = names.fresh('_branchRoot');
+    const slot = names.fresh('_branchValue');
+    roots = [fragment];
+    body = [
+      statement('const $$text = $$document.createTextNode("");', { text, document }),
+      statement('const $$fragment = $$document.createDocumentFragment();', { fragment, document }),
+      statement('$$fragment.appendChild($$text);', { fragment, text }),
+      statement('const $$slot = $$runtime.createValueSlot($$text, { id: $$id, batch: $$batch, entity: $$entity, namespace: $$namespace });', {
+        slot, runtime, text, id: context.id, batch: context.batch ?? buildExpression('null'),
+        entity: context.batch === null ? buildExpression('void 0') : context.entity,
+        namespace: context.namespace ?? buildExpression('void 0'),
+      }),
+      statement('$$slot.write($$selected.value);', { slot, selected }),
+    ];
+    update = [statement('$$slot.write($$selected.value);', { slot, selected })];
+    dispose = [statement('$$slot.dispose();', { slot })];
+  } else {
+    const slots = emitNodes(branch.template, branch.sites, { names, runtime, document, namespace: context.namespace });
+    const sites = emitSites({ ...plan, sites: branch.sites }, { ...context, ref: slots.ref });
+    roots = branch.template.roots.map(slots.root);
+    body = [
+      ...slots.statements,
+      ...sites.mount,
+    ];
+    update = sites.update;
+    dispose = sites.dispose;
+  }
+  const entry = buildExpression('({ nodes: $$nodes, update() {}, dispose() {} })', {
+    nodes: b.ArrayExpression({ elements: roots.map((root) => b.Identifier({ name: root })) }),
+  });
+  if (entry.type === 'ObjectExpression') {
+    for (const property of entry.properties) {
+      if (property.type !== 'Property'
+        || property.key.type !== 'Identifier'
+        || property.value.type !== 'FunctionExpression') {
+        continue;
+      }
+      property.value.body!.body = [...(property.key.name === 'update' ? update : dispose)];
+    }
+  }
+  body.push(b.ReturnStatement({ argument: entry }));
+  return b.ArrowFunctionExpression({
+    id: null,
+    params: [],
+    body: b.BlockStatement({ body }),
+    async: false,
+    generator: false,
+    expression: false,
+  });
+}
+
+function siteKey(site: Site): string {
+  if (site.kind === 'text' || site.kind === 'conditional' || site.kind === 'key' || site.kind === 'ref') {
+    return `${site.node}:${site.kind}`;
+  }
+  if (site.kind === 'event') {
+    return `${site.node}:event:${site.event}`;
+  }
+  return `${site.node}:${site.kind}:${site.name}`;
+}
+
+/** Nodes in an expression before a function around it saves bytes, by measuring FlowOS. */
+const SHARED_EXPRESSION_NODES = 20;
+
+/**
+ * Whether a site's expression is large enough to write once. An `await` or `yield` must
+ * stay in the function that was written around it, so such an expression keeps its copies.
+ */
+function worthSharing(expression: Expression, authored: Node): boolean {
+  if (findAll(authored, ['AwaitExpression', 'YieldExpression']).length > 0) return false;
+
+  let nodes = 0;
+  walk(expression, {
+    enter: (_node, walker) => {
+      nodes++;
+      if (nodes >= SHARED_EXPRESSION_NODES) walker.stop();
+    },
+  });
+  return nodes >= SHARED_EXPRESSION_NODES;
+}
+
+function writeValue(
+  site: Site,
+  value: string,
+  node: string,
+  runtime: string,
+  /** An event's write batch, or `null` where none commits its writes. */
+  batch: Expression,
+  listener: string | null,
+  valueSlot: LazySlot | null,
+): Statement[] {
+  if (site.kind === 'conditional' || site.kind === 'key' || site.kind === 'ref') {
+    return [];
+  }
+  if (site.kind === 'text') {
+    if (valueSlot !== null) {
+      const { name: slot, owner, indexed } = valueSlot;
+      if (valueSlot.always) {
+        const factory = indexed ? 'createIndexedValueSlot' : 'createValueSlot';
+        return [statement(`(${slot} ??= $$runtime.${factory}($$node, $$owner)).write($$value);`, { runtime, node, owner, value })];
+      }
+      // Text until the first object value, then a slot (`runtime/src/render-value.ts`).
+      // The slot is stored before its first write, which can throw.
+      return [statement(`(${slot} = $$runtime.childSlot(${slot}, $$node, $$value, $$owner, $$indexed))?.write($$value);`, {
+        runtime, node, value, owner, indexed: b.Literal({ value: indexed, raw: String(indexed) }),
+      })];
+    }
+    // Every caller compared the value first, so reading the node's text back would only
+    // build a string to compare again.
+    return [statement('$$node.data = $$runtime.textValue($$value);', { runtime, node, value })];
+  }
+  if (site.kind === 'property') {
+    return [statement('$$node[$$name] = $$value;', { node, value, name: stringLiteral(site.name) })];
+  }
+  if (site.kind === 'attribute') {
+    if (site.name === 'class') return [statement('$$runtime.setClassAttribute($$node, $$value);', { node, value, runtime })];
+    // A string or an object of properties, which `setAttribute` would print as `[object Object]`.
+    if (site.name === 'style') return [statement('$$runtime.setStyleValue($$node, $$value);', { node, value, runtime })];
+    // A URL, or a server function (`runtime/src/server-form-action.ts`).
+    if (site.name === 'action') return [statement('$$runtime.setFormAction($$node, $$value);', { node, value, runtime })];
+    return [statement('$$runtime.setAttributeValue($$node, $$name, $$value);', { node, value, runtime, name: stringLiteral(site.name) })];
+  }
+  return [statement(`${listener} = $$runtime.setListener($$node, $$event, ${listener}, $$value, $$batch);`, {
+    runtime, node, value, event: stringLiteral(site.event), batch,
+  })];
+}

@@ -1,0 +1,1464 @@
+{
+  "browser": "Chrome/154.0.8037.58",
+  "config": {
+    "counts": [
+      10,
+      100,
+      1000
+    ],
+    "iterations": {
+      "10": 100,
+      "100": 50,
+      "1000": 20
+    },
+    "modes": [
+      "forced",
+      "reactive"
+    ],
+    "samples": 5,
+    "scenarios": [
+      "no-change",
+      "rename",
+      "toggle",
+      "move"
+    ],
+    "warmup": 10
+  },
+  "date": "2026-09-30T15:06:37.081Z",
+  "note": "Machine-local update-completion latency; reactive results include each framework scheduler.",
+  "platform": "win32 x64",
+  "results": [
+    {
+      "id": "vanilla",
+      "label": "Vanilla DOM",
+      "version": "browser",
+      "bundle": {
+        "rawBytes": 2346,
+        "gzipBytes": 985
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 112000.00000186265,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 97000.00000186265,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 101000.00000558794,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 112999.99999813735,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 1194000.0000037253,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 1170000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 1111999.9999925494,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 1211999.9999925494,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 11970000.000018626,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 13844999.99997206,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 12685000.000009313,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 12150000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 1000.0000055879354,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 9000.00000372529,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 12999.999998137355,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 10999.99999627471,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 4000.0000037252903,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 10000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 17999.99998882413,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 15999.99999627471,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 4999.9999813735485,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 14999.999990686774,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 25000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 45000.00001862645,
+          "mutationsPerOp": 2
+        }
+      ]
+    },
+    {
+      "id": "auwla",
+      "label": "auwla TSX",
+      "version": "workspace",
+      "bundle": {
+        "rawBytes": 22900,
+        "gzipBytes": 8492
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 22999.999998137355,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 21999.99999254942,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 25999.99999627471,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 45000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 55999.99999627471,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 41999.99999254942,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 55999.99999627471,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 130000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 385000.0000093132,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 369999.9999720603,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 320000.00001862645,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 1014999.9999906868,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 25000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 37000.000001862645,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 55999.99999627471,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 57999.999998137355,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 62000.00001117587,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 62000.00001117587,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 71999.99999254942,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 203999.99998509884,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 404999.99998137355,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 550000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 585000.0000093132,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 1519999.9999720603,
+          "mutationsPerOp": 2
+        }
+      ]
+    },
+    {
+      "id": "solid",
+      "label": "Solid",
+      "version": "1.9.14",
+      "bundle": {
+        "rawBytes": 20233,
+        "gzipBytes": 7930
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 73999.99999441206,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 42999.999998137355,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 47999.999998137355,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 52999.999998137355,
+          "mutationsPerOp": 3.8
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 427999.99998882413,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 290000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 260000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 307999.99998882413,
+          "mutationsPerOp": 4
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 3130000.0000279397,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 2945000.0000186265,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 3070000.0000186265,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 3455000.0000279397,
+          "mutationsPerOp": 4
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 20000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 16000.000005587935,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 68000.00000745058,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 179000.0000037253,
+          "mutationsPerOp": 3.8
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 14000.00000372529,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 20000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 290000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 1005999.9999962747,
+          "mutationsPerOp": 4
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 25000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 25000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 3070000.0000186265,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 9894999.99997206,
+          "mutationsPerOp": 4
+        }
+      ]
+    },
+    {
+      "id": "svelte",
+      "label": "Svelte",
+      "version": "5.56.8",
+      "bundle": {
+        "rawBytes": 54315,
+        "gzipBytes": 20745
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 63000.00000745058,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 72999.99999813735,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 74000.00000372529,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 90000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 292000.00001117587,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 365999.9999962747,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 335999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 343999.99998509884,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 2025000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 2025000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 1734999.999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 1645000.0000186265,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 60000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 74000.00000372529,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 111000.00000558794,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 330999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 85999.99999627471,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 90000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 210000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 1144000.0000037253,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 64999.999990686774,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 184999.9999627471,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 2395000.0000186265,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 15660000.000009313,
+          "mutationsPerOp": 2
+        }
+      ]
+    },
+    {
+      "id": "vue",
+      "label": "Vue",
+      "version": "3.5.40",
+      "bundle": {
+        "rawBytes": 65950,
+        "gzipBytes": 26668
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 275000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 317000.00000186265,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 300000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 265999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 1921999.9999925494,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 1991999.9999925494,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 2012000.0000111759,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 2048000.0000074506,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 19290000.000037253,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 20015000.000037253,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 19720000.000018626,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 16225000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 77999.99999813735,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 70000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 157999.99999813735,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 503000.0000074506,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 305999.9999962747,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 125999.99999627471,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 674000.0000037253,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 1804000.0000037253,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 3255000.0000279397,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 85000.00000931323,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 5239999.999990687,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 20095000.000018626,
+          "mutationsPerOp": 2
+        }
+      ]
+    },
+    {
+      "id": "preact",
+      "label": "Preact",
+      "version": "10.29.7",
+      "bundle": {
+        "rawBytes": 21236,
+        "gzipBytes": 8569
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 452999.99999813735,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 425000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 355000,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 407999.99999813735,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 1661999.9999925494,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 2090000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 2191999.9999925494,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 1918000.0000074506,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 13610000.000009313,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 13020000.000018626,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 10864999.999990687,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 16450000,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 112999.99999813735,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 169000.0000037253,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 212999.99999813735,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 211999.99999254942,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 524000.0000037253,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 542000.0000111759,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 500000,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 701999.9999925494,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 2544999.9999720603,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 2964999.999990687,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 3064999.999990687,
+          "mutationsPerOp": 3
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 9779999.999981374,
+          "mutationsPerOp": 3
+        }
+      ]
+    },
+    {
+      "id": "react",
+      "label": "React",
+      "version": "19.2.8",
+      "bundle": {
+        "rawBytes": 194819,
+        "gzipBytes": 61900
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 120999.99999627471,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 74000.00000372529,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 70000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 67999.99999813735,
+          "mutationsPerOp": 3.6
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 315999.9999962747,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 234000.0000037253,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 228000.00000745058,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 287999.99998882413,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 2795000.0000186265,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 2979999.9999813735,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 2864999.999990687,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 2935000.000009313,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 207000.00000186265,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 360000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 290000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 255999.9999962747,
+          "mutationsPerOp": 3.6
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 670000,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 1160000,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 995999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 1415999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 7304999.999981374,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 9670000.000018626,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 8775000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 9969999.99997206,
+          "mutationsPerOp": 2
+        }
+      ]
+    },
+    {
+      "id": "angular",
+      "label": "Angular Signals",
+      "version": "22.0.8",
+      "bundle": {
+        "rawBytes": 463289,
+        "gzipBytes": 152505
+      },
+      "measurements": [
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 1835999.9999962747,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 1852000.0000018626,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 1887000.0000018626,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 2074000.0000037253,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 1754000.0000037253,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 2645999.9999962747,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 2304000.0000037253,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 2828000.0000074506,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "no-change",
+          "nsPerOp": 7020000.000018626,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "rename",
+          "nsPerOp": 25660000.000009313,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "toggle",
+          "nsPerOp": 10795000.000018626,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "forced",
+          "scenario": "move",
+          "nsPerOp": 28045000.000018626,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 1752999.9999981374,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 1844000.0000037253,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 1900999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 10,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 2020999.9999962747,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 1695999.9999962747,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 2174000.0000037253,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 2110000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 100,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 2700000,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "no-change",
+          "nsPerOp": 2285000.000009313,
+          "mutationsPerOp": 0
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "rename",
+          "nsPerOp": 21914999.999990687,
+          "mutationsPerOp": 1
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "toggle",
+          "nsPerOp": 8085000.000009313,
+          "mutationsPerOp": 2
+        },
+        {
+          "count": 1000,
+          "mode": "reactive",
+          "scenario": "move",
+          "nsPerOp": 22129999.999981374,
+          "mutationsPerOp": 2
+        }
+      ]
+    }
+  ]
+}

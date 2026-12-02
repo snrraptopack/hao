@@ -1,0 +1,57 @@
+import { createPerson, listPeople } from '#server-functions';
+import { type Person as P} from '#server/people.auwla';
+import { Person } from './Person.auwla';
+
+function Everyone() {
+  // A server function's GET is a source: rendered on the server, then adopted by the browser.
+ 
+  const people = $routed(({routeState})=>{
+      let people = routeState.people as unknown as P[]
+      
+      if(!people){
+        people = listPeople()
+        routeState.people = people;
+      }
+
+      return people;
+
+  })
+
+  let name = '';
+
+  async function add(event: SubmitEvent) {
+    event.preventDefault();
+    if (name.trim() === '') return;
+    const result = await createPerson(name.trim(), 'New');
+    name = '';
+    people.push(result)
+  }
+
+  return (
+    <section class="everyone">
+      <ul>
+        for (const person of people) {
+          <li key={person.id}>
+            <a route-to={{ path: '/people/:id', params: { id: person.id } }}>person.name</a>
+          </li>
+        }
+      </ul>
+      <form onSubmit=add>
+        <label>
+          "Name"; <input value={name} onInput={(event) => name = event.currentTarget.value} />
+        </label>
+        <button type="submit">"Add"</button>
+      </form>
+    </section>
+  );
+}
+
+export function App() {
+  return (
+    <main class="directory">
+      <h1>"Directory"</h1>
+      <Everyone route="/" />
+      <Person route="/people/:id" />
+    </main>
+  );
+}

@@ -1,0 +1,66 @@
+{
+  "name": "@auwla/server",
+  "version": "0.0.3",
+  "description": "Server rendering reference for auwla (LinkeDOM tier)",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js",
+      "default": "./dist/internal.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./dom": {
+      "types": "./dist/dom.d.ts",
+      "import": "./dist/dom.js",
+      "default": "./dist/dom.js"
+    },
+    "./router": {
+      "types": "./dist/http-router.d.ts",
+      "import": "./dist/http-router.js",
+      "default": "./dist/http-router.js"
+    },
+    "./ws-bun": {
+      "types": "./dist/websocket/ws-bun.d.ts",
+      "import": "./dist/ws-bun.js"
+    },
+    "./ws-node": {
+      "types": "./dist/websocket/ws-node.d.ts",
+      "import": "./dist/ws-node.js"
+    },
+    "./ws-cloudflare": {
+      "types": "./dist/websocket/ws-cloudflare.d.ts",
+      "import": "./dist/ws-cloudflare.js"
+    },
+    "./live-cloudflare": {
+      "types": "./dist/live-cloudflare.d.ts",
+      "import": "./dist/live-cloudflare.js"
+    }
+  },
+  "scripts": {
+    "build": "bun run ./scripts/clean.ts && rolldown -c rolldown.config.ts && tsc -p tsconfig.build.json",
+    "test": "bun check -p tsconfig.test.json && bun test --isolate ./tests"
+  },
+  "dependencies": {
+    "@auwla/data": "workspace:*",
+    "@auwla/router": "workspace:*",
+    "@auwla/runtime": "workspace:*",
+    "crossws": "^0.4.17",
+    "linkedom": "^0.18.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
